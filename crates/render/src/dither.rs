@@ -77,8 +77,8 @@ impl ThresholdMap {
                 let cx = candidate % SIZE;
                 let cy = candidate / SIZE;
                 let mut energy = 0.0;
-                for placed in 0..SIZE * SIZE {
-                    if !occupied[placed] {
+                for (placed, taken) in occupied.iter().enumerate() {
+                    if !taken {
                         continue;
                     }
                     let dx = torus_distance(cx, placed % SIZE);

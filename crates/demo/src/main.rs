@@ -14,8 +14,8 @@ use crossterm::event::{self, Event, KeyCode, KeyEvent, KeyModifiers};
 use glyghreal_core::frame::{FpsCounter, FrameTimer};
 use glyghreal_render::math::{Mat4, Vec3};
 use glyghreal_render::{
-    AsciiMapper, Camera, Framebuffer, Light, LightKind, Material, Mesh, Object, Scene, ShadowMap,
-    load_gltf,
+    AsciiMapper, Camera, Framebuffer, GlyphMode, Light, LightKind, Material, Mesh, Object, Scene,
+    ShadowMap, load_gltf,
 };
 use glyghreal_terminal::{CellBuffer, CellMetrics, Renderer, Rgb, Screen};
 
@@ -193,6 +193,9 @@ impl World {
             scene.add_object(object);
         }
 
+        let mut mapper = AsciiMapper::default().with_color_depth(metrics.color_depth);
+        mapper.set_mode(GlyphMode::Coverage);
+
         Self {
             scene,
             shadow: ShadowMap::new(
@@ -205,7 +208,7 @@ impl World {
                 width as usize * SUPERSAMPLE,
                 height as usize * SUPERSAMPLE,
             ),
-            mapper: AsciiMapper::default().with_color_depth(metrics.color_depth),
+            mapper,
             metrics,
             time: 0.0,
             spin,
