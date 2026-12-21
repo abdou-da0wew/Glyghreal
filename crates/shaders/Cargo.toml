@@ -1,0 +1,13 @@
+[package]
+name = "glyghreal-shaders"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+publish.workspace = true
+
+[lints]
+workspace = true
+
+[dependencies]
+spirv-std = { workspace = true }
+glam = { workspace = true, features = ["u32"] }
