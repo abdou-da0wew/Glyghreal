@@ -69,10 +69,17 @@ impl GpuRenderer {
         let context = GpuContext::new_headless()?;
         let device = &context.device;
 
-        let module = device.create_shader_module(wgpu::ShaderModuleDescriptor {
-            label: Some("glyghreal shaders"),
-            source: wgpu::util::make_spirv(SHADERS_SPV),
-        });
+        let module = {
+            device.push_error_scope(wgpu::ErrorFilter::Validation);
+            let module = device.create_shader_module(wgpu::ShaderModuleDescriptor {
+                label: Some("glyghreal shaders"),
+                source: wgpu::util::make_spirv(SHADERS_SPV),
+            });
+            match pollster::block_on(device.pop_error_scope()) {
+                Some(error) => anyhow::bail!("shader module rejected: {error}"),
+                None => module,
+            }
+        };
 
         let bind_group_layout = device.create_bind_group_layout(&wgpu::BindGroupLayoutDescriptor {
             label: Some("scene layout"),
