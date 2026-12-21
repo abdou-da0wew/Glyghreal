@@ -11,3 +11,4 @@ workspace = true
 [dependencies]
 spirv-std = { workspace = true }
 glam = { workspace = true, features = ["u32"] }
+bytemuck = { workspace = true }
