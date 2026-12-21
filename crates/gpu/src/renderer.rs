@@ -55,6 +55,110 @@ struct AsciiKey {
     glyphs: usize,
 }
 
+/// Persistent, double-buffered cell readback.
+///
+/// The ASCII pass writes one buffer pair while the CPU decodes the previous
+/// frame's, so the CPU never waits for the GPU to finish the current frame.
+struct CellReadback {
+    storage: [wgpu::Buffer; 2],
+    staging: [wgpu::Buffer; 2],
+    capacity: u64,
+    /// Pair used by the next submission.
+    next: usize,
+    /// Map in flight for the pair submitted last frame.
+    pending: Option<PendingCells>,
+}
+
+/// A staging buffer waiting to be decoded.
+struct PendingCells {
+    index: usize,
+    receiver: std::sync::mpsc::Receiver<Result<(), wgpu::BufferAsyncError>>,
+    width: u16,
+    height: u16,
+}
+
+impl CellReadback {
+    /// Smallest buffer size; grows with the cell grid.
+    const INITIAL_CAPACITY: u64 = 1024;
+
+    fn new(device: &wgpu::Device) -> Self {
+        Self {
+            storage: [
+                create_buffer(
+                    device,
+                    "cells 0",
+                    wgpu::BufferUsages::STORAGE | wgpu::BufferUsages::COPY_SRC,
+                    Self::INITIAL_CAPACITY,
+                ),
+                create_buffer(
+                    device,
+                    "cells 1",
+                    wgpu::BufferUsages::STORAGE | wgpu::BufferUsages::COPY_SRC,
+                    Self::INITIAL_CAPACITY,
+                ),
+            ],
+            staging: [
+                create_buffer(
+                    device,
+                    "cells readback 0",
+                    wgpu::BufferUsages::MAP_READ | wgpu::BufferUsages::COPY_DST,
+                    Self::INITIAL_CAPACITY,
+                ),
+                create_buffer(
+                    device,
+                    "cells readback 1",
+                    wgpu::BufferUsages::MAP_READ | wgpu::BufferUsages::COPY_DST,
+                    Self::INITIAL_CAPACITY,
+                ),
+            ],
+            capacity: Self::INITIAL_CAPACITY,
+            next: 0,
+            pending: None,
+        }
+    }
+
+    /// Grows both buffer pairs when the cell grid needs more room.
+    fn ensure_capacity(&mut self, device: &wgpu::Device, byte_len: u64) {
+        if byte_len <= self.capacity {
+            return;
+        }
+        if let Some(pending) = self.pending.take() {
+            let _ = device.poll(wgpu::PollType::wait_indefinitely());
+            self.staging[pending.index].unmap();
+        }
+        self.capacity = byte_len.next_power_of_two();
+        for index in 0..2 {
+            self.storage[index] = create_buffer(
+                device,
+                "cells",
+                wgpu::BufferUsages::STORAGE | wgpu::BufferUsages::COPY_SRC,
+                self.capacity,
+            );
+            self.staging[index] = create_buffer(
+                device,
+                "cells readback",
+                wgpu::BufferUsages::MAP_READ | wgpu::BufferUsages::COPY_DST,
+                self.capacity,
+            );
+        }
+    }
+}
+
+/// Creates a buffer with the given usage and size.
+fn create_buffer(
+    device: &wgpu::Device,
+    label: &str,
+    usage: wgpu::BufferUsages,
+    size: u64,
+) -> wgpu::Buffer {
+    device.create_buffer(&wgpu::BufferDescriptor {
+        label: Some(label),
+        size,
+        usage,
+        mapped_at_creation: false,
+    })
+}
+
 /// Offscreen targets and the readback buffer, replaced on resize.
 struct Targets {
     color: wgpu::Texture,
@@ -84,6 +188,8 @@ pub struct GpuRenderer {
     ascii_pipeline: wgpu::ComputePipeline,
     /// Cached glyph, dither and palette buffers.
     ascii: Option<AsciiResources>,
+    /// Double-buffered cell output.
+    cells: CellReadback,
     targets: Targets,
 }
 
@@ -253,6 +359,7 @@ impl GpuRenderer {
         });
 
         let targets = create_targets(device, width, height, shadow_size);
+        let cells = CellReadback::new(device);
         Ok(Self {
             context,
             width,
@@ -265,6 +372,7 @@ impl GpuRenderer {
             shadow_pipeline,
             ascii_pipeline,
             ascii: None,
+            cells,
             targets,
         })
     }
@@ -310,9 +418,12 @@ impl GpuRenderer {
 
     /// Renders the scene and maps it to cells on the GPU.
     ///
-    /// `pixels` is the size of the color target. Only coverage glyph mode is
-    /// handled here; callers fall back to [`GpuRenderer::render`] plus the CPU
-    /// mapper for the ramp or Floyd-Steinberg dithering.
+    /// `pixels` is the size of the color target. The cells written are one
+    /// frame behind: this call decodes the previous frame's GPU result and
+    /// submits the current one, so the CPU never waits for the GPU. Only
+    /// coverage glyph mode is handled here; callers fall back to
+    /// [`GpuRenderer::render`] plus the CPU mapper for the ramp or
+    /// Floyd-Steinberg dithering.
     pub fn render_cells(
         &mut self,
         scene: &Scene,
@@ -331,19 +442,12 @@ impl GpuRenderer {
             return Ok(());
         }
 
-        let timings = std::env::var_os("GLYGHREAL_GPU_TIMINGS").is_some();
-        let start = std::time::Instant::now();
+        // Decode the previous frame first: its GPU work finished long ago, so
+        // the wait is short.
+        self.read_previous_cells(cells)?;
+
         self.draw_scene(scene, shadow, aspect)?;
-        let drawn = start.elapsed();
-        self.map_cells(mapper, cells)?;
-        if timings {
-            eprintln!(
-                "gpu: scene {:.2} ms, ascii+readback {:.2} ms",
-                drawn.as_secs_f32() * 1000.0,
-                (start.elapsed() - drawn).as_secs_f32() * 1000.0
-            );
-        }
-        Ok(())
+        self.submit_cells(mapper, cells)
     }
 
     /// Encodes and submits the shadow and main passes, then queues the color
@@ -588,7 +692,59 @@ impl GpuRenderer {
     }
 
     /// Runs the ASCII compute pass and decodes the packed cells.
-    fn map_cells(&mut self, mapper: &AsciiMapper, cells: &mut CellBuffer) -> Result<()> {
+    /// Decodes the cells submitted on the previous frame, if any.
+    ///
+    /// Runs before the next submission so the wait only covers work that had
+    /// a whole frame to finish.
+    fn read_previous_cells(&mut self, cells: &mut CellBuffer) -> Result<()> {
+        let Some(pending) = self.cells.pending.take() else {
+            cells.clear();
+            return Ok(());
+        };
+        if pending.width != cells.width() || pending.height != cells.height() {
+            // The terminal was resized, the old frame no longer fits.
+            let _ = self
+                .context
+                .device
+                .poll(wgpu::PollType::wait_indefinitely());
+            self.cells.staging[pending.index].unmap();
+            cells.clear();
+            return Ok(());
+        }
+
+        self.context
+            .device
+            .poll(wgpu::PollType::wait_indefinitely())
+            .context("GPU poll failed")?;
+        pending
+            .receiver
+            .recv()
+            .context("map callback was dropped")?
+            .context("cell buffer map failed")?;
+
+        let slice = self.cells.staging[pending.index].slice(..);
+        let mapped = slice
+            .get_mapped_range()
+            .map_err(|error| anyhow::anyhow!("cell map range failed: {error:?}"))?;
+        let width = cells.width() as usize;
+        for (index, chunk) in mapped.as_chunks::<8>().0.iter().enumerate() {
+            let glyph = u32::from_le_bytes([chunk[0], chunk[1], chunk[2], chunk[3]]);
+            let color = u32::from_le_bytes([chunk[4], chunk[5], chunk[6], chunk[7]]);
+            cells.put(
+                (index % width) as u16,
+                (index / width) as u16,
+                char::from_u32(glyph).unwrap_or('?'),
+                Rgb::new((color >> 16) as u8, (color >> 8) as u8, color as u8),
+                Rgb::BLACK,
+            );
+        }
+        drop(mapped);
+        self.cells.staging[pending.index].unmap();
+        Ok(())
+    }
+
+    /// Runs the ASCII compute pass and queues its readback for the next frame.
+    fn submit_cells(&mut self, mapper: &AsciiMapper, cells: &CellBuffer) -> Result<()> {
         let device = &self.context.device;
         let queue = &self.context.queue;
 
@@ -626,18 +782,8 @@ impl GpuRenderer {
 
         let cell_count = cells.width() as usize * cells.height() as usize;
         let byte_len = (cell_count * std::mem::size_of::<GpuCell>()) as u64;
-        let cell_buffer = device.create_buffer(&wgpu::BufferDescriptor {
-            label: Some("cells"),
-            size: byte_len,
-            usage: wgpu::BufferUsages::STORAGE | wgpu::BufferUsages::COPY_SRC,
-            mapped_at_creation: false,
-        });
-        let cells_readback = device.create_buffer(&wgpu::BufferDescriptor {
-            label: Some("cells readback"),
-            size: byte_len,
-            usage: wgpu::BufferUsages::MAP_READ | wgpu::BufferUsages::COPY_DST,
-            mapped_at_creation: false,
-        });
+        self.cells.ensure_capacity(device, byte_len);
+        let index = self.cells.next;
 
         let bind_group = device.create_bind_group(&wgpu::BindGroupDescriptor {
             label: Some("ascii"),
@@ -649,7 +795,7 @@ impl GpuRenderer {
                 },
                 wgpu::BindGroupEntry {
                     binding: 1,
-                    resource: cell_buffer.as_entire_binding(),
+                    resource: self.cells.storage[index].as_entire_binding(),
                 },
                 wgpu::BindGroupEntry {
                     binding: 2,
@@ -686,49 +832,29 @@ impl GpuRenderer {
                 1,
             );
         }
-        encoder.copy_buffer_to_buffer(&cell_buffer, 0, &cells_readback, 0, byte_len);
+        encoder.copy_buffer_to_buffer(
+            &self.cells.storage[index],
+            0,
+            &self.cells.staging[index],
+            0,
+            byte_len,
+        );
         queue.submit(std::iter::once(encoder.finish()));
-        let submitted = std::time::Instant::now();
 
-        let slice = cells_readback.slice(..);
         let (sender, receiver) = std::sync::mpsc::channel();
-        slice.map_async(wgpu::MapMode::Read, move |result| {
-            let _ = sender.send(result);
+        {
+            let slice = self.cells.staging[index].slice(..);
+            slice.map_async(wgpu::MapMode::Read, move |result| {
+                let _ = sender.send(result);
+            });
+        }
+        self.cells.pending = Some(PendingCells {
+            index,
+            receiver,
+            width: cells.width(),
+            height: cells.height(),
         });
-        self.context
-            .device
-            .poll(wgpu::PollType::wait_indefinitely())
-            .context("GPU poll failed")?;
-        receiver
-            .recv()
-            .context("map callback was dropped")?
-            .context("cell buffer map failed")?;
-
-        let mapped = slice
-            .get_mapped_range()
-            .map_err(|error| anyhow::anyhow!("cell map range failed: {error:?}"))?;
-        let mapped_at = std::time::Instant::now();
-        let width = cells.width() as usize;
-        for (index, chunk) in mapped.as_chunks::<8>().0.iter().enumerate() {
-            let glyph = u32::from_le_bytes([chunk[0], chunk[1], chunk[2], chunk[3]]);
-            let color = u32::from_le_bytes([chunk[4], chunk[5], chunk[6], chunk[7]]);
-            cells.put(
-                (index % width) as u16,
-                (index / width) as u16,
-                char::from_u32(glyph).unwrap_or('?'),
-                Rgb::new((color >> 16) as u8, (color >> 8) as u8, color as u8),
-                Rgb::BLACK,
-            );
-        }
-        drop(mapped);
-        cells_readback.unmap();
-        if std::env::var_os("GLYGHREAL_GPU_TIMINGS").is_some() {
-            eprintln!(
-                "gpu: wait {:.2} ms, decode {:.2} ms",
-                (mapped_at - submitted).as_secs_f32() * 1000.0,
-                mapped_at.elapsed().as_secs_f32() * 1000.0
-            );
-        }
+        self.cells.next ^= 1;
         Ok(())
     }
 }
