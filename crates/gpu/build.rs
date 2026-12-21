@@ -25,6 +25,7 @@ fn main() -> anyhow::Result<()> {
         .run()?;
     let mut builder = install.to_spirv_builder(crate_path, target);
     builder.build_script.defaults = true;
+    builder.release = true;
     builder.shader_panic_strategy = ShaderPanicStrategy::SilentExit;
     builder.spirv_metadata = SpirvMetadata::Full;
 
