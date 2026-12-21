@@ -240,8 +240,9 @@ impl World {
         };
 
         self.shadow.render(&self.scene.objects);
+        let aspect = self.aspect();
         self.scene
-            .draw(&mut self.framebuffer, self.aspect(), Some(&self.shadow));
+            .draw(&mut self.framebuffer, aspect, Some(&self.shadow));
         self.mapper.map(&self.framebuffer, buffer);
 
         let overlay = format!(
