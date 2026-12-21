@@ -1,0 +1,33 @@
+# Glyghreal project lessons
+
+Non-obvious things learned while building this project.
+
+- 2026-12-21: rust-gpu pins its own nightly toolchain. Never switch the system
+  toolchain for it; `cargo-gpu-install` isolates it under `~/.cache/rust-gpu`,
+  so the engine stays on stable Rust.
+- 2026-12-21: wgpu consumes WGSL. The shader build targets
+  `spirv-unknown-naga-wgsl` so rust-gpu emits SPIR-V and naga translates it to
+  WGSL at build time; the host crate includes the artifact with
+  `include_str!(env!("SHADER_WGSL_PATH"))`.
+- 2026-12-21: The shader crate must be `no_std` and use `glam` with
+  `default-features = false`; enabling std breaks the GPU build.
+- 2026-12-21: Terminal frames can be hundreds of KB of escape sequences. Build
+  the whole frame in one buffer and write it once; never queue per cell.
+- 2026-12-21: Autowrap makes the cursor position after the last column
+  ambiguous across terminals, so the renderer forgets the cursor position at
+  the end of a row instead of assuming it wrapped.
+- 2026-12-21: The GPU crates' dependencies may not be in the local cargo cache,
+  and workspace resolution covers every member. To test the terminal crates
+  offline, copy them into a scratch workspace without the GPU members rather
+  than editing the real workspace.
+- 2026-12-21: wgpu 31 removed the `parking_lot` feature that the wgpu 30
+  rust-gpu template still lists; cargo fails resolution with "wgpu does not
+  have that feature". Check the live feature list (`cargo info wgpu`) before
+  copying a template's feature set.
+- 2026-12-21: glam 0.34 made every type family a cargo feature (`u32`, `i32`,
+  `f64`, ...) and moved the camera helpers from `Mat4` into `glam::camera`
+  (`rh::view::look_at_mat4`, `rh::proj::directx::perspective`). With
+  `default-features = false`, integer types like `UVec2`/`UVec3` do not exist
+  until the `u32` (or `integer-types`) feature is enabled, and each crate must
+  opt in. Use the DirectX projection (Z 0..1, Y up) for the terminal
+  rasterizer, which flips Y itself.
