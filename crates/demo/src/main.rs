@@ -1,39 +1,61 @@
-//! glyghreal demo: a spinning cube rendered to terminal cells.
+//! glyghreal demo: a small 3D world rendered to terminal cells.
 //!
-//! Usage: `glyghreal-demo [--frames N]`. With `--frames` the demo exits after
-//! N frames (handy for smoke tests); otherwise it runs until `q`, Esc or
-//! Ctrl+C. It needs a real terminal.
+//! Usage: `glyghreal-demo [--frames N] [--model path.gltf]`. With `--frames`
+//! the demo exits after N frames (handy for smoke tests); `--model` places a
+//! glTF/GLB model in the world. Otherwise it runs until `q`, Esc or Ctrl+C.
+//! It needs a real terminal.
 
+use std::error::Error;
 use std::io;
+use std::path::PathBuf;
 use std::time::{Duration, Instant};
 
 use crossterm::event::{self, Event, KeyCode, KeyEvent, KeyModifiers};
 use glyghreal_core::frame::{FpsCounter, FrameTimer};
 use glyghreal_render::math::{Mat4, Vec3};
-use glyghreal_render::{AsciiMapper, Camera, Framebuffer, Mesh};
+use glyghreal_render::{
+    AsciiMapper, Camera, Framebuffer, Light, LightKind, Material, Mesh, Object, Scene, ShadowMap,
+    load_gltf,
+};
 use glyghreal_terminal::{CellBuffer, CellMetrics, Renderer, Rgb, Screen};
 
 /// Target frame rate for the main loop.
 const TARGET_FPS: u32 = 60;
 /// Render pixels per cell axis; 2 means each cell averages a 2x2 block.
 const SUPERSAMPLE: usize = 2;
-/// Cube rotation speed in radians per second.
-const ROTATION_SPEED: f32 = 0.8;
 /// Vertical field of view in radians.
 const FOV_Y: f32 = 60.0 * std::f32::consts::PI / 180.0;
-/// Background color of the 3D view.
-const BACKGROUND: Rgb = Rgb::BLACK;
+/// Ground plane size in world units.
+const GROUND_SIZE: f32 = 14.0;
+/// Shadow map resolution in pixels.
+const SHADOW_SIZE: usize = 96;
+/// Radius of the shadowed area around the origin.
+const SHADOW_RADIUS: f32 = 7.0;
+/// Direction the sun light travels.
+const SUN_DIRECTION: Vec3 = Vec3::new(-0.6, -1.0, -0.4);
 /// Background of the status overlay.
 const OVERLAY_BG: Rgb = Rgb::new(24, 24, 32);
 
-fn main() -> io::Result<()> {
-    let max_frames = parse_frames_arg();
+fn main() -> Result<(), Box<dyn Error>> {
+    let options = match Options::parse() {
+        Ok(options) => options,
+        Err(message) => {
+            eprintln!("glyghreal-demo: {message}");
+            eprintln!("usage: glyghreal-demo [--frames N] [--model path.gltf|.glb]");
+            std::process::exit(2);
+        }
+    };
+
+    // Load models before touching the terminal so bad paths fail cleanly.
+    let models = match &options.model {
+        Some(path) => load_gltf(path)?,
+        None => Vec::new(),
+    };
+
     let mut screen = Screen::enter()?;
     let (mut width, mut height) = screen.size();
-    let metrics = CellMetrics::default();
-
     let mut buffer = CellBuffer::new(width, height);
-    let mut scene = CubeScene::new(width, height, metrics);
+    let mut world = World::new(width, height, models);
     let mut renderer = Renderer::new();
     let mut timer = FrameTimer::new();
     let mut fps = FpsCounter::default();
@@ -50,17 +72,17 @@ fn main() -> io::Result<()> {
         if screen.refresh_size()? {
             (width, height) = screen.size();
             buffer.resize(width, height);
-            scene.resize(width, height);
+            world.resize(width, height);
             renderer.invalidate();
         }
 
         timer.tick();
         let fps_now = fps.tick();
-        scene.draw(&mut buffer, timer.delta().as_secs_f32(), fps_now);
+        world.draw(&mut buffer, timer.delta().as_secs_f32(), fps_now);
         renderer.draw(screen.stdout(), &buffer)?;
 
         frames += 1;
-        if max_frames.is_some_and(|max| frames >= max) {
+        if options.frames.is_some_and(|max| frames >= max) {
             return Ok(());
         }
 
@@ -71,33 +93,129 @@ fn main() -> io::Result<()> {
     }
 }
 
-/// The M1 scene: a rotating cube in front of a perspective camera.
-struct CubeScene {
-    mesh: Mesh,
-    camera: Camera,
-    angle: f32,
+/// Command line options.
+#[derive(Debug, Default)]
+struct Options {
+    frames: Option<u64>,
+    model: Option<PathBuf>,
+}
+
+impl Options {
+    fn parse() -> Result<Self, String> {
+        let mut options = Self::default();
+        let mut args = std::env::args().skip(1);
+        while let Some(arg) = args.next() {
+            match arg.as_str() {
+                "--frames" => {
+                    let value = args.next().ok_or("--frames needs a value")?;
+                    options.frames = Some(
+                        value
+                            .parse()
+                            .map_err(|_| format!("invalid frame count: {value}"))?,
+                    );
+                }
+                "--model" => {
+                    let value = args.next().ok_or("--model needs a path")?;
+                    options.model = Some(PathBuf::from(value));
+                }
+                other => return Err(format!("unknown argument: {other}")),
+            }
+        }
+        Ok(options)
+    }
+}
+
+/// The world, its shadow map and the per-frame buffers.
+struct World {
+    scene: Scene,
+    shadow: ShadowMap,
     framebuffer: Framebuffer,
     mapper: AsciiMapper,
     metrics: CellMetrics,
+    time: f32,
+    /// Index of the cube that spins in `scene.objects`.
+    spin: usize,
 }
 
-impl CubeScene {
-    fn new(cells_width: u16, cells_height: u16, metrics: CellMetrics) -> Self {
+impl World {
+    fn new(width: u16, height: u16, models: Vec<Object>) -> Self {
+        let metrics = CellMetrics::default();
+        let camera = Camera::new(Vec3::new(4.5, 3.5, 6.0), Vec3::new(0.0, 0.8, 0.0), FOV_Y);
+        let mut scene = Scene::new(camera);
+
+        scene.add_light(Light::directional(SUN_DIRECTION, Rgb::WHITE, 0.8));
+        scene.add_light(Light::point(
+            Vec3::new(2.5, 2.5, 1.5),
+            8.0,
+            Rgb::new(250, 179, 135),
+            2.0,
+        ));
+        scene.add_light(Light::point(
+            Vec3::new(-3.0, 2.0, -1.0),
+            8.0,
+            Rgb::new(137, 180, 250),
+            1.6,
+        ));
+
+        scene.add_object(Object::new(
+            Mesh::plane(GROUND_SIZE),
+            Material {
+                albedo: Rgb::new(49, 50, 68),
+                roughness: 0.95,
+                metallic: 0.0,
+            },
+            Mat4::IDENTITY,
+        ));
+
+        let spin = scene.objects.len();
+        scene.add_object(Object::new(
+            Mesh::cube(),
+            Material {
+                albedo: Rgb::WHITE,
+                roughness: 0.35,
+                metallic: 0.1,
+            },
+            Mat4::from_translation(Vec3::new(-1.6, 0.6, 0.0)),
+        ));
+        scene.add_object(Object::new(
+            Mesh::cube(),
+            Material {
+                albedo: Rgb::new(166, 227, 161),
+                roughness: 0.8,
+                metallic: 0.0,
+            },
+            Mat4::from_translation(Vec3::new(1.6, 0.5, -1.4)) * Mat4::from_scale(Vec3::splat(0.7)),
+        ));
+        for object in models {
+            scene.add_object(object);
+        }
+
         Self {
-            mesh: Mesh::cube(),
-            camera: Camera::new(Vec3::new(0.0, 0.0, 3.0), Vec3::ZERO, FOV_Y),
-            angle: 0.0,
+            scene,
+            shadow: ShadowMap::new(
+                SHADOW_SIZE,
+                Vec3::new(0.0, 0.5, 0.0),
+                SHADOW_RADIUS,
+                SUN_DIRECTION,
+            ),
             framebuffer: Framebuffer::new(
-                cells_width as usize * SUPERSAMPLE,
-                cells_height as usize * SUPERSAMPLE,
+                width as usize * SUPERSAMPLE,
+                height as usize * SUPERSAMPLE,
             ),
             mapper: AsciiMapper::default(),
             metrics,
+            time: 0.0,
+            spin,
         }
     }
 
-    /// Projection aspect. Cells are usually taller than wide, so the raw
-    /// pixel ratio is skewed by the cell aspect to keep the cube square.
+    /// Rebuilds the framebuffer after a terminal resize.
+    fn resize(&mut self, width: u16, height: u16) {
+        self.framebuffer =
+            Framebuffer::new(width as usize * SUPERSAMPLE, height as usize * SUPERSAMPLE);
+    }
+
+    /// Projection aspect, corrected for non-square terminal cells.
     fn aspect(&self) -> f32 {
         let height = self.framebuffer.height() as f32;
         if height == 0.0 {
@@ -106,32 +224,32 @@ impl CubeScene {
         self.framebuffer.width() as f32 * self.metrics.aspect() / height
     }
 
-    /// Rebuilds the framebuffer after a terminal resize.
-    fn resize(&mut self, cells_width: u16, cells_height: u16) {
-        self.framebuffer = Framebuffer::new(
-            cells_width as usize * SUPERSAMPLE,
-            cells_height as usize * SUPERSAMPLE,
-        );
-    }
-
     /// Advances the animation and paints one frame into `buffer`.
     fn draw(&mut self, buffer: &mut CellBuffer, delta_seconds: f32, fps: f32) {
-        self.angle += delta_seconds * ROTATION_SPEED;
-        let transform = Mat4::from_rotation_y(self.angle) * Mat4::from_rotation_x(self.angle * 0.6);
+        self.time += delta_seconds;
+        let angle = self.time * 0.9;
 
-        self.framebuffer.clear(BACKGROUND);
-        self.framebuffer.draw_mesh(
-            &self.mesh,
-            transform,
-            self.camera.view_projection(self.aspect()),
-        );
+        self.scene.objects[self.spin].transform = Mat4::from_translation(Vec3::new(-1.6, 0.6, 0.0))
+            * Mat4::from_rotation_y(angle)
+            * Mat4::from_rotation_x(angle * 0.7);
+
+        // Let the warm point light orbit so the moving shadows show up.
+        self.scene.lights[1].kind = LightKind::Point {
+            position: Vec3::new(2.8 * angle.cos(), 2.2, 2.8 * angle.sin()),
+            range: 8.0,
+        };
+
+        self.shadow.render(&self.scene.objects);
+        self.scene
+            .draw(&mut self.framebuffer, self.aspect(), Some(&self.shadow));
         self.mapper.map(&self.framebuffer, buffer);
 
         let overlay = format!(
-            " glyghreal m1 | {fps:.0} fps | {}x{} | {:.1} cpi | q to quit ",
+            " glyghreal m2 | {fps:.0} fps | {}x{} | {:.1} cpi | {} objects | q to quit ",
             buffer.width(),
             buffer.height(),
-            self.metrics.cpi()
+            self.metrics.cpi(),
+            self.scene.objects.len(),
         );
         buffer.draw_str(0, 0, &overlay, Rgb::WHITE, OVERLAY_BG);
     }
@@ -152,15 +270,4 @@ fn handle_input() -> io::Result<bool> {
         }
     }
     Ok(false)
-}
-
-/// Parses `--frames N` from the command line.
-fn parse_frames_arg() -> Option<u64> {
-    let mut args = std::env::args().skip(1);
-    while let Some(arg) = args.next() {
-        if arg == "--frames" {
-            return args.next().and_then(|value| value.parse().ok());
-        }
-    }
-    None
 }
