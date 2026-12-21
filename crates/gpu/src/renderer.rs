@@ -94,10 +94,9 @@ impl GpuRenderer {
             entries: &[
                 storage_entry(0, wgpu::ShaderStages::VERTEX),
                 storage_entry(1, wgpu::ShaderStages::VERTEX),
-                storage_entry(2, wgpu::ShaderStages::VERTEX),
-                storage_entry(3, wgpu::ShaderStages::VERTEX_FRAGMENT),
+                storage_entry(2, wgpu::ShaderStages::VERTEX_FRAGMENT),
                 wgpu::BindGroupLayoutEntry {
-                    binding: 4,
+                    binding: 3,
                     visibility: wgpu::ShaderStages::FRAGMENT,
                     ty: wgpu::BindingType::Texture {
                         sample_type: wgpu::TextureSampleType::Float { filterable: false },
@@ -106,7 +105,7 @@ impl GpuRenderer {
                     },
                     count: None,
                 },
-                storage_entry(5, wgpu::ShaderStages::FRAGMENT),
+                storage_entry(4, wgpu::ShaderStages::FRAGMENT),
             ],
         });
         let pipeline_layout = device.create_pipeline_layout(&wgpu::PipelineLayoutDescriptor {
@@ -124,7 +123,6 @@ impl GpuRenderer {
                     storage_entry(0, wgpu::ShaderStages::VERTEX),
                     storage_entry(1, wgpu::ShaderStages::VERTEX),
                     storage_entry(2, wgpu::ShaderStages::VERTEX),
-                    storage_entry(3, wgpu::ShaderStages::VERTEX),
                 ],
             });
         let shadow_pipeline_layout =
@@ -248,7 +246,7 @@ impl GpuRenderer {
         let index_buffer = device.create_buffer_init(&wgpu::util::BufferInitDescriptor {
             label: Some("indices"),
             contents: bytemuck::cast_slice(&indices),
-            usage: wgpu::BufferUsages::STORAGE,
+            usage: wgpu::BufferUsages::INDEX,
         });
         let instance_buffer = device.create_buffer_init(&wgpu::util::BufferInitDescriptor {
             label: Some("instances"),
@@ -297,22 +295,18 @@ impl GpuRenderer {
                 },
                 wgpu::BindGroupEntry {
                     binding: 1,
-                    resource: index_buffer.as_entire_binding(),
-                },
-                wgpu::BindGroupEntry {
-                    binding: 2,
                     resource: instance_buffer.as_entire_binding(),
                 },
                 wgpu::BindGroupEntry {
-                    binding: 3,
+                    binding: 2,
                     resource: uniform_buffer.as_entire_binding(),
                 },
                 wgpu::BindGroupEntry {
-                    binding: 4,
+                    binding: 3,
                     resource: wgpu::BindingResource::TextureView(&self.targets.shadow_color_view),
                 },
                 wgpu::BindGroupEntry {
-                    binding: 5,
+                    binding: 4,
                     resource: lights_buffer.as_entire_binding(),
                 },
             ],
@@ -327,14 +321,10 @@ impl GpuRenderer {
                 },
                 wgpu::BindGroupEntry {
                     binding: 1,
-                    resource: index_buffer.as_entire_binding(),
-                },
-                wgpu::BindGroupEntry {
-                    binding: 2,
                     resource: instance_buffer.as_entire_binding(),
                 },
                 wgpu::BindGroupEntry {
-                    binding: 3,
+                    binding: 2,
                     resource: uniform_buffer.as_entire_binding(),
                 },
             ],
@@ -376,6 +366,7 @@ impl GpuRenderer {
             });
             pass.set_pipeline(&self.shadow_pipeline);
             pass.set_bind_group(0, &shadow_bind_group, &[]);
+            pass.set_index_buffer(index_buffer.slice(..), wgpu::IndexFormat::Uint32);
             for draw in &draws {
                 pass.draw_indexed(
                     draw.index_start..draw.index_start + draw.index_count,
@@ -411,6 +402,7 @@ impl GpuRenderer {
             });
             pass.set_pipeline(&self.mesh_pipeline);
             pass.set_bind_group(0, &bind_group, &[]);
+            pass.set_index_buffer(index_buffer.slice(..), wgpu::IndexFormat::Uint32);
             for draw in &draws {
                 pass.draw_indexed(
                     draw.index_start..draw.index_start + draw.index_count,

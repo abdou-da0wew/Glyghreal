@@ -67,21 +67,23 @@ pub struct GpuLight {
 }
 
 /// Vertex stage of the main pass.
+///
+/// `vertex_index` is resolved by the hardware from the bound index buffer,
+/// so it already includes the draw's base vertex.
 #[spirv(vertex)]
 pub fn mesh_vs(
     #[spirv(vertex_index)] vertex_index: u32,
     #[spirv(instance_index)] instance_index: u32,
     #[spirv(descriptor_set = 0, binding = 0, storage_buffer)] vertices: &[GpuVertex],
-    #[spirv(descriptor_set = 0, binding = 1, storage_buffer)] indices: &[u32],
-    #[spirv(descriptor_set = 0, binding = 2, storage_buffer)] instances: &[GpuInstance],
-    #[spirv(descriptor_set = 0, binding = 3, storage_buffer)] uniforms: &Uniforms,
+    #[spirv(descriptor_set = 0, binding = 1, storage_buffer)] instances: &[GpuInstance],
+    #[spirv(descriptor_set = 0, binding = 2, storage_buffer)] uniforms: &Uniforms,
     #[spirv(position)] clip_position: &mut Vec4,
     world_position: &mut Vec3,
     world_normal: &mut Vec3,
     color: &mut Vec3,
     surface: &mut Vec2,
 ) {
-    let vertex = vertices[indices[vertex_index as usize] as usize];
+    let vertex = vertices[vertex_index as usize];
     let instance = instances[instance_index as usize];
     let world = instance.model * vertex.position;
 
@@ -100,9 +102,9 @@ pub fn mesh_fs(
     world_normal: Vec3,
     color: Vec3,
     surface: Vec2,
-    #[spirv(descriptor_set = 0, binding = 3, storage_buffer)] uniforms: &Uniforms,
-    #[spirv(descriptor_set = 0, binding = 4)] shadow_map: &SampledImage2d,
-    #[spirv(descriptor_set = 0, binding = 5, storage_buffer)] lights: &[GpuLight],
+    #[spirv(descriptor_set = 0, binding = 2, storage_buffer)] uniforms: &Uniforms,
+    #[spirv(descriptor_set = 0, binding = 3)] shadow_map: &SampledImage2d,
+    #[spirv(descriptor_set = 0, binding = 4, storage_buffer)] lights: &[GpuLight],
     output: &mut Vec4,
 ) {
     let normal = normalize(world_normal);
@@ -153,13 +155,12 @@ pub fn shadow_vs(
     #[spirv(vertex_index)] vertex_index: u32,
     #[spirv(instance_index)] instance_index: u32,
     #[spirv(descriptor_set = 0, binding = 0, storage_buffer)] vertices: &[GpuVertex],
-    #[spirv(descriptor_set = 0, binding = 1, storage_buffer)] indices: &[u32],
-    #[spirv(descriptor_set = 0, binding = 2, storage_buffer)] instances: &[GpuInstance],
-    #[spirv(descriptor_set = 0, binding = 3, storage_buffer)] uniforms: &Uniforms,
+    #[spirv(descriptor_set = 0, binding = 1, storage_buffer)] instances: &[GpuInstance],
+    #[spirv(descriptor_set = 0, binding = 2, storage_buffer)] uniforms: &Uniforms,
     #[spirv(position)] clip_position: &mut Vec4,
     depth: &mut f32,
 ) {
-    let vertex = vertices[indices[vertex_index as usize] as usize];
+    let vertex = vertices[vertex_index as usize];
     let world = instances[instance_index as usize].model * vertex.position;
     let clip = uniforms.light_view_projection * world;
     *clip_position = clip;
