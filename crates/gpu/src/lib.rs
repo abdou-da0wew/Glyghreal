@@ -30,6 +30,9 @@ impl GpuContext {
             label: Some("glyghreal device"),
             required_features: wgpu::Features::empty(),
             required_limits: wgpu::Limits::default(),
+            default_queue: wgpu::QueueDescriptor {
+                label: Some("glyghreal queue"),
+            },
             experimental_features: wgpu::ExperimentalFeatures::disabled(),
             memory_hints: wgpu::MemoryHints::Performance,
             trace: Default::default(),
@@ -124,14 +127,16 @@ impl GpuContext {
             let _ = sender.send(result);
         });
         self.device
-            .poll(wgpu::PollType::Wait)
+            .poll(wgpu::PollType::wait_indefinitely())
             .context("GPU poll failed")?;
         receiver
             .recv()
             .context("map callback was dropped")?
             .context("buffer map failed")?;
 
-        let mapped = slice.get_mapped_range();
+        let mapped = slice
+            .get_mapped_range()
+            .map_err(|error| anyhow::anyhow!("buffer map range failed: {error:?}"))?;
         let squared: Vec<u32> = bytemuck::cast_slice(&mapped).to_vec();
         drop(mapped);
         readback.unmap();
