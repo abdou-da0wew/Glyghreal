@@ -490,8 +490,8 @@ fn primitive_state() -> wgpu::PrimitiveState {
 fn depth_state() -> wgpu::DepthStencilState {
     wgpu::DepthStencilState {
         format: DEPTH_FORMAT,
-        depth_write_enabled: true,
-        depth_compare: wgpu::CompareFunction::Less,
+        depth_write_enabled: Some(true),
+        depth_compare: Some(wgpu::CompareFunction::Less),
         stencil: wgpu::StencilState::default(),
         bias: wgpu::DepthBiasState::default(),
     }
@@ -516,6 +516,7 @@ fn create_targets(device: &wgpu::Device, width: u32, height: u32, shadow_size: u
         format: COLOR_FORMAT,
         usage: wgpu::TextureUsages::RENDER_ATTACHMENT | wgpu::TextureUsages::COPY_SRC,
         view_formats: &[],
+        texture_binding_view_dimension: None,
     });
     let color_view = color.create_view(&wgpu::TextureViewDescriptor::default());
 
@@ -532,6 +533,7 @@ fn create_targets(device: &wgpu::Device, width: u32, height: u32, shadow_size: u
         format: DEPTH_FORMAT,
         usage: wgpu::TextureUsages::RENDER_ATTACHMENT,
         view_formats: &[],
+        texture_binding_view_dimension: None,
     });
     let depth_view = depth.create_view(&wgpu::TextureViewDescriptor::default());
 
@@ -548,6 +550,7 @@ fn create_targets(device: &wgpu::Device, width: u32, height: u32, shadow_size: u
         format: SHADOW_FORMAT,
         usage: wgpu::TextureUsages::RENDER_ATTACHMENT | wgpu::TextureUsages::TEXTURE_BINDING,
         view_formats: &[],
+        texture_binding_view_dimension: None,
     });
     let shadow_color_view = shadow_color.create_view(&wgpu::TextureViewDescriptor::default());
 
@@ -564,6 +567,7 @@ fn create_targets(device: &wgpu::Device, width: u32, height: u32, shadow_size: u
         format: DEPTH_FORMAT,
         usage: wgpu::TextureUsages::RENDER_ATTACHMENT,
         view_formats: &[],
+        texture_binding_view_dimension: None,
     });
     let shadow_depth_view = shadow_depth.create_view(&wgpu::TextureViewDescriptor::default());
 
