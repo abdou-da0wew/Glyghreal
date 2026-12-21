@@ -71,6 +71,7 @@ pub struct GpuLight {
 /// `vertex_index` is resolved by the hardware from the bound index buffer,
 /// so it already includes the draw's base vertex.
 #[spirv(vertex)]
+#[allow(clippy::too_many_arguments)]
 pub fn mesh_vs(
     #[spirv(vertex_index)] vertex_index: u32,
     #[spirv(instance_index)] instance_index: u32,
@@ -97,6 +98,7 @@ pub fn mesh_vs(
 /// Fragment stage of the main pass: Blinn-Phong with colored lights and a
 /// directional shadow lookup.
 #[spirv(fragment)]
+#[allow(clippy::too_many_arguments)]
 pub fn mesh_fs(
     world_position: Vec3,
     world_normal: Vec3,
