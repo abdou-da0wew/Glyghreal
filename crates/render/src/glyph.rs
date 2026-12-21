@@ -1,0 +1,148 @@
+//! Glyph coverage matching against the embedded bitmap font.
+//!
+//! A cell is described by a small luminance grid; every printable ASCII
+//! glyph is pre-rendered into the same grid from the 8x8 font. Picking the
+//! glyph with the smallest squared difference naturally produces directional
+//! characters (`|`, `/`, `-`, `\`) along edges and dense characters in bright
+//! regions, without any explicit edge detection.
+
+use crate::font;
+
+/// Width of the coverage grid used for matching.
+pub const GRID_WIDTH: usize = 4;
+/// Height of the coverage grid used for matching.
+pub const GRID_HEIGHT: usize = 8;
+/// Number of samples in a coverage grid.
+pub const GRID_SIZE: usize = GRID_WIDTH * GRID_HEIGHT;
+
+/// Weight of the ink-amount term in the match error.
+const INK_WEIGHT: f32 = 2.0;
+/// Only glyphs whose ink is within this distance of the target are tried.
+const INK_WINDOW: f32 = 0.25;
+
+/// One candidate glyph with its downsampled coverage.
+#[derive(Copy, Clone, Debug)]
+struct Glyph {
+    ch: char,
+    coverage: [f32; GRID_SIZE],
+    /// Mean coverage, i.e. how much ink the glyph puts on the cell.
+    ink: f32,
+}
+
+/// The embedded ASCII font, prepared for cell matching.
+#[derive(Clone, Debug)]
+pub struct GlyphSet {
+    /// Sorted by ink so candidates can be found by binary search.
+    glyphs: Vec<Glyph>,
+}
+
+impl GlyphSet {
+    /// Builds the set from the embedded 8x8 font.
+    pub fn ascii() -> Self {
+        let mut glyphs: Vec<Glyph> = font::BASIC
+            .iter()
+            .enumerate()
+            .map(|(index, bitmap)| {
+                let ch = char::from(b' ' + index as u8);
+                let mut coverage = [0.0f32; GRID_SIZE];
+                for y in 0..GRID_HEIGHT {
+                    for x in 0..GRID_WIDTH {
+                        // Two font columns per grid column keep the cell aspect.
+                        let mut sum = 0.0;
+                        for offset in 0..2 {
+                            let px = x * 2 + offset;
+                            if bitmap[y] & (1 << px) != 0 {
+                                sum += 1.0;
+                            }
+                        }
+                        coverage[y * GRID_WIDTH + x] = sum / 2.0;
+                    }
+                }
+                let ink = coverage.iter().sum::<f32>() / GRID_SIZE as f32;
+                Glyph { ch, coverage, ink }
+            })
+            .collect();
+        glyphs.sort_by(|a, b| a.ink.total_cmp(&b.ink));
+        Self { glyphs }
+    }
+
+    /// Best matching glyph for a cell, plus the glyph's ink coverage.
+    ///
+    /// `target_ink` is the dithered luminance the cell should average out to;
+    /// only glyphs near that ink level are considered, which keeps the search
+    /// small and stops a bright glyph from landing on a dark cell.
+    pub fn best_match(&self, cell: &[f32; GRID_SIZE], target_ink: f32) -> (char, f32) {
+        let low = self
+            .glyphs
+            .partition_point(|glyph| glyph.ink < target_ink - INK_WINDOW);
+        let high = self
+            .glyphs
+            .partition_point(|glyph| glyph.ink <= target_ink + INK_WINDOW);
+        let candidates = if high > low {
+            &self.glyphs[low..high]
+        } else {
+            &self.glyphs[..]
+        };
+
+        let mut best = self.glyphs[0];
+        let mut best_error = f32::INFINITY;
+        for glyph in candidates {
+            let mut error = INK_WEIGHT * (glyph.ink - target_ink).powi(2);
+            for (sample, glyph_sample) in cell.iter().zip(glyph.coverage) {
+                let difference = sample - glyph_sample;
+                error += difference * difference;
+            }
+            if error < best_error {
+                best_error = error;
+                best = *glyph;
+            }
+        }
+        (best.ch, best.ink)
+    }
+}
+
+impl Default for GlyphSet {
+    fn default() -> Self {
+        Self::ascii()
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn empty_cell_picks_space() {
+        let set = GlyphSet::ascii();
+        assert_eq!(set.best_match(&[0.0; GRID_SIZE], 0.0).0, ' ');
+    }
+
+    #[test]
+    fn full_cell_picks_a_dense_glyph() {
+        let set = GlyphSet::ascii();
+        let (glyph, ink) = set.best_match(&[1.0; GRID_SIZE], 1.0);
+        assert_ne!(glyph, ' ');
+        assert!(
+            ink > 0.5,
+            "expected a dense glyph, got {glyph:?} with ink {ink}"
+        );
+    }
+
+    #[test]
+    fn every_glyph_matches_its_own_coverage() {
+        let set = GlyphSet::ascii();
+        for glyph in &set.glyphs {
+            let (matched, _) = set.best_match(&glyph.coverage, glyph.ink);
+            let matched = set
+                .glyphs
+                .iter()
+                .find(|candidate| candidate.ch == matched)
+                .unwrap();
+            assert_eq!(
+                matched.coverage, glyph.coverage,
+                "glyph {:?} matched {:?} instead",
+                glyph.ch, matched.ch
+            );
+        }
+    }
+}

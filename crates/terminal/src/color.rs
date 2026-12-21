@@ -1,7 +1,9 @@
 //! 24-bit color used by terminal cells.
 
 use std::fmt;
+use std::sync::OnceLock;
 
+use crate::metrics::ColorDepth;
 use crate::util::push_decimal;
 
 /// 24-bit RGB color.
@@ -56,6 +58,15 @@ impl Rgb {
         (0.2126 * self.r as f32 + 0.7152 * self.g as f32 + 0.0722 * self.b as f32) / 255.0
     }
 
+    /// Snaps the color to what a terminal of the given depth can display.
+    pub fn quantize(self, depth: ColorDepth) -> Self {
+        match depth {
+            ColorDepth::TrueColor => self,
+            ColorDepth::Ansi256 => nearest(self, ansi256_palette()),
+            ColorDepth::Ansi16 => nearest(self, &ANSI16),
+        }
+    }
+
     /// Appends the ANSI 24-bit foreground sequence: `ESC[38;2;r;g;bm`.
     pub fn push_fg(self, out: &mut Vec<u8>) {
         out.extend_from_slice(b"\x1b[38;2;");
@@ -98,6 +109,66 @@ impl fmt::Display for Rgb {
 
 fn to_channel(value: f32) -> u8 {
     (value.clamp(0.0, 1.0) * 255.0 + 0.5) as u8
+}
+
+/// The 16 standard ANSI colors, using xterm's values.
+const ANSI16: [Rgb; 16] = [
+    Rgb::new(0, 0, 0),
+    Rgb::new(128, 0, 0),
+    Rgb::new(0, 128, 0),
+    Rgb::new(128, 128, 0),
+    Rgb::new(0, 0, 128),
+    Rgb::new(128, 0, 128),
+    Rgb::new(0, 128, 128),
+    Rgb::new(192, 192, 192),
+    Rgb::new(128, 128, 128),
+    Rgb::new(255, 0, 0),
+    Rgb::new(0, 255, 0),
+    Rgb::new(255, 255, 0),
+    Rgb::new(0, 0, 255),
+    Rgb::new(255, 0, 255),
+    Rgb::new(0, 255, 255),
+    Rgb::new(255, 255, 255),
+];
+
+/// The 256-color xterm palette: 16 base colors, a 6x6x6 cube and a gray ramp.
+fn ansi256_palette() -> &'static [Rgb; 256] {
+    static PALETTE: OnceLock<[Rgb; 256]> = OnceLock::new();
+    PALETTE.get_or_init(|| {
+        let mut palette = [Rgb::BLACK; 256];
+        palette[..16].copy_from_slice(&ANSI16);
+
+        const LEVELS: [u8; 6] = [0, 95, 135, 175, 215, 255];
+        for r in 0..6 {
+            for g in 0..6 {
+                for b in 0..6 {
+                    palette[16 + 36 * r + 6 * g + b] = Rgb::new(LEVELS[r], LEVELS[g], LEVELS[b]);
+                }
+            }
+        }
+        for i in 0..24 {
+            let value = 8 + 10 * i as u8;
+            palette[232 + i] = Rgb::new(value, value, value);
+        }
+        palette
+    })
+}
+
+/// Palette entry closest to `color` in plain RGB distance.
+fn nearest<const N: usize>(color: Rgb, palette: &[Rgb; N]) -> Rgb {
+    let mut best = palette[0];
+    let mut best_distance = u32::MAX;
+    for candidate in palette {
+        let dr = i32::from(candidate.r) - i32::from(color.r);
+        let dg = i32::from(candidate.g) - i32::from(color.g);
+        let db = i32::from(candidate.b) - i32::from(color.b);
+        let distance = (dr * dr + dg * dg + db * db) as u32;
+        if distance < best_distance {
+            best_distance = distance;
+            best = *candidate;
+        }
+    }
+    best
 }
 
 #[cfg(test)]
@@ -157,6 +228,37 @@ mod tests {
         let green = Rgb::new(0, 255, 0).luminance();
         let blue = Rgb::new(0, 0, 255).luminance();
         assert!(green > red && red > blue);
+    }
+
+    #[test]
+    fn true_color_quantize_is_identity() {
+        let color = Rgb::new(12, 34, 56);
+        assert_eq!(color.quantize(ColorDepth::TrueColor), color);
+    }
+
+    #[test]
+    fn ansi16_keeps_primary_colors() {
+        assert_eq!(Rgb::RED.quantize(ColorDepth::Ansi16), Rgb::RED);
+        assert_eq!(Rgb::BLACK.quantize(ColorDepth::Ansi16), Rgb::BLACK);
+        assert_eq!(Rgb::WHITE.quantize(ColorDepth::Ansi16), Rgb::WHITE);
+    }
+
+    #[test]
+    fn ansi16_snaps_near_colors() {
+        assert_eq!(Rgb::new(250, 5, 5).quantize(ColorDepth::Ansi16), Rgb::RED);
+    }
+
+    #[test]
+    fn ansi256_keeps_cube_colors() {
+        // 95, 135 and 175 are exact levels of the color cube.
+        let color = Rgb::new(95, 135, 175);
+        assert_eq!(color.quantize(ColorDepth::Ansi256), color);
+    }
+
+    #[test]
+    fn ansi256_keeps_gray_ramp_colors() {
+        let gray = Rgb::new(128, 128, 128);
+        assert_eq!(gray.quantize(ColorDepth::Ansi256), gray);
     }
 
     #[test]
