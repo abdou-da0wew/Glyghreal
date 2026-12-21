@@ -11,3 +11,4 @@ workspace = true
 [dependencies]
 glyghreal-terminal = { workspace = true }
 glam = { workspace = true, features = ["std", "u32"] }
+gltf = { workspace = true }
