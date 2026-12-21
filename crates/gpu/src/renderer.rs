@@ -331,8 +331,19 @@ impl GpuRenderer {
             return Ok(());
         }
 
+        let timings = std::env::var_os("GLYGHREAL_GPU_TIMINGS").is_some();
+        let start = std::time::Instant::now();
         self.draw_scene(scene, shadow, aspect)?;
-        self.map_cells(mapper, cells)
+        let drawn = start.elapsed();
+        self.map_cells(mapper, cells)?;
+        if timings {
+            eprintln!(
+                "gpu: scene {:.2} ms, ascii+readback {:.2} ms",
+                drawn.as_secs_f32() * 1000.0,
+                (start.elapsed() - drawn).as_secs_f32() * 1000.0
+            );
+        }
+        Ok(())
     }
 
     /// Encodes and submits the shadow and main passes, then queues the color
@@ -677,6 +688,7 @@ impl GpuRenderer {
         }
         encoder.copy_buffer_to_buffer(&cell_buffer, 0, &cells_readback, 0, byte_len);
         queue.submit(std::iter::once(encoder.finish()));
+        let submitted = std::time::Instant::now();
 
         let slice = cells_readback.slice(..);
         let (sender, receiver) = std::sync::mpsc::channel();
@@ -695,6 +707,7 @@ impl GpuRenderer {
         let mapped = slice
             .get_mapped_range()
             .map_err(|error| anyhow::anyhow!("cell map range failed: {error:?}"))?;
+        let mapped_at = std::time::Instant::now();
         let width = cells.width() as usize;
         for (index, chunk) in mapped.as_chunks::<8>().0.iter().enumerate() {
             let glyph = u32::from_le_bytes([chunk[0], chunk[1], chunk[2], chunk[3]]);
@@ -709,6 +722,13 @@ impl GpuRenderer {
         }
         drop(mapped);
         cells_readback.unmap();
+        if std::env::var_os("GLYGHREAL_GPU_TIMINGS").is_some() {
+            eprintln!(
+                "gpu: wait {:.2} ms, decode {:.2} ms",
+                (mapped_at - submitted).as_secs_f32() * 1000.0,
+                mapped_at.elapsed().as_secs_f32() * 1000.0
+            );
+        }
         Ok(())
     }
 }
