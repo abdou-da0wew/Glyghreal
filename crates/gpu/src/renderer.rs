@@ -70,12 +70,12 @@ impl GpuRenderer {
         let device = &context.device;
 
         let module = {
-            device.push_error_scope(wgpu::ErrorFilter::Validation);
+            let scope = device.push_error_scope(wgpu::ErrorFilter::Validation);
             let module = device.create_shader_module(wgpu::ShaderModuleDescriptor {
                 label: Some("glyghreal shaders"),
                 source: wgpu::util::make_spirv(SHADERS_SPV),
             });
-            match pollster::block_on(device.pop_error_scope()) {
+            match pollster::block_on(scope.pop()) {
                 Some(error) => anyhow::bail!("shader module rejected: {error}"),
                 None => module,
             }
