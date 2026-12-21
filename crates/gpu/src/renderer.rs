@@ -56,8 +56,6 @@ pub struct GpuRenderer {
     shadow_size: u32,
     bind_group_layout: wgpu::BindGroupLayout,
     shadow_bind_group_layout: wgpu::BindGroupLayout,
-    pipeline_layout: wgpu::PipelineLayout,
-    shadow_pipeline_layout: wgpu::PipelineLayout,
     mesh_pipeline: wgpu::RenderPipeline,
     shadow_pipeline: wgpu::RenderPipeline,
     targets: Targets,
@@ -191,8 +189,6 @@ impl GpuRenderer {
             shadow_size,
             bind_group_layout,
             shadow_bind_group_layout,
-            pipeline_layout,
-            shadow_pipeline_layout,
             mesh_pipeline,
             shadow_pipeline,
             targets,
@@ -459,7 +455,7 @@ impl GpuRenderer {
             .take(self.height as usize)
             .enumerate()
         {
-            for (x, pixel) in row[..row_bytes].chunks_exact(4).enumerate() {
+            for (x, pixel) in row[..row_bytes].as_chunks::<4>().0.iter().enumerate() {
                 colors[y * self.width as usize + x] = Rgb::new(pixel[0], pixel[1], pixel[2]);
             }
         }
