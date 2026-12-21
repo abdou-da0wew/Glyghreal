@@ -63,3 +63,16 @@ Non-obvious things learned while building this project.
   `push_error_scope` returns a guard whose `pop()` is a future, and
   `draw_indexed` requires an actual bound index buffer (the hardware resolves
   indices before the vertex shader), so shaders index vertex storage directly.
+- 2026-12-21: A synchronous GPU readback dominated the frame: 8.01 ms waiting
+  against 0.02 ms decoding, because every frame waited for its own submission.
+  Double-buffer the readback and decode the previous frame before submitting
+  the next one; also cache static buffers keyed by their settings. Scene time
+  on the GPU path dropped from 9.31 ms to 0.94 ms. Detection: `--stats` stage
+  timings first, then finer timings inside the suspicious stage before
+  optimizing anything.
+- 2026-12-21: A render target sampled by a later pass needs `TEXTURE_BINDING`
+  usage at creation time; wgpu only reports it when the bind group is created
+  ("Usage flags ... do not contain required usage flags").
+- 2026-12-21: A silently failed file download left a stale binary in place and
+  made a correct fix look broken. Check the download message or file mtime
+  before interpreting the program's output.

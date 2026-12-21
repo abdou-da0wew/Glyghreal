@@ -73,14 +73,18 @@ fn main() -> anyhow::Result<()> {
     let mut coverage = AsciiMapper::default();
     coverage.set_mode(GlyphMode::Coverage);
     let mut gpu_cells = CellBuffer::new(CELLS.0, CELLS.1);
-    gpu.render_cells(
-        &scene,
-        &shadow,
-        aspect,
-        (framebuffer.width() as u32, framebuffer.height() as u32),
-        &coverage,
-        &mut gpu_cells,
-    )?;
+    // The readback lags one frame by design, so run the pass twice: the second
+    // call decodes the first frame's cells.
+    for _ in 0..2 {
+        gpu.render_cells(
+            &scene,
+            &shadow,
+            aspect,
+            (framebuffer.width() as u32, framebuffer.height() as u32),
+            &coverage,
+            &mut gpu_cells,
+        )?;
+    }
     let mut cpu_cells = CellBuffer::new(CELLS.0, CELLS.1);
     coverage.map(&framebuffer, &mut cpu_cells);
     let matching = gpu_cells
