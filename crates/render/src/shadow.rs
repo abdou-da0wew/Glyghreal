@@ -77,8 +77,10 @@ impl ShadowMap {
         }
         let width = self.depth.width();
         let height = self.depth.height();
-        let x = ((ndc.x * width as f32) as usize).min(width - 1);
-        let y = (((1.0 - ndc.y) * height as f32) as usize).min(height - 1);
+        // Same NDC-to-screen mapping as the rasterizer: y flips because
+        // terminal rows grow downward.
+        let x = (((ndc.x * 0.5 + 0.5) * width as f32) as usize).min(width - 1);
+        let y = (((0.5 - ndc.y * 0.5) * height as f32) as usize).min(height - 1);
         let stored = self.depth.depth()[y * width + x];
         ndc.z - DEPTH_BIAS <= stored
     }
