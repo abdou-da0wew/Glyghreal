@@ -7,7 +7,7 @@
 use std::fmt;
 use std::io;
 
-use glyphforge_terminal::Rgb;
+use glyghreal_terminal::Rgb;
 
 use crate::math::Vec3;
 use crate::mesh::{Mesh, Vertex};
