@@ -31,3 +31,11 @@ Non-obvious things learned while building this project.
   until the `u32` (or `integer-types`) feature is enabled, and each crate must
   opt in. Use the DirectX projection (Z 0..1, Y up) for the terminal
   rasterizer, which flips Y itself.
+- 2026-12-21: Rust builds for this project run on a Colab VM through the
+  `colab` CLI, not on the laptop. Sync source through the GitHub repo
+  (`git clone`/`git pull` on the VM); the VM keeps its filesystem and kernel
+  state between `colab exec` calls, so the Rust toolchain survives.
+- 2026-12-21: `colab exec` gives up after 30s of silence from the kernel
+  ("Timeout waiting for output"), even though the work continues on the VM.
+  Start long builds with `nohup ... > build.log 2>&1 &` and tail the log
+  instead of waiting inside one cell.
