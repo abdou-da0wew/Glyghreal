@@ -1,0 +1,15 @@
+[package]
+name = "glyghreal-demo"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+publish.workspace = true
+
+[lints]
+workspace = true
+
+[dependencies]
+glyghreal-core = { workspace = true }
+glyghreal-terminal = { workspace = true }
+glyghreal-render = { workspace = true }
+crossterm = { workspace = true }
