@@ -21,8 +21,8 @@ use glyghreal_terminal::{CellBuffer, CellMetrics, Renderer, Rgb, Screen};
 
 /// Target frame rate for the main loop.
 const TARGET_FPS: u32 = 60;
-/// Render pixels per cell axis; 2 means each cell averages a 2x2 block.
-const SUPERSAMPLE: usize = 2;
+/// Render pixels per cell axis; 4 means each cell averages a 4x4 block.
+const SUPERSAMPLE: usize = 4;
 /// Vertical field of view in radians.
 const FOV_Y: f32 = 60.0 * std::f32::consts::PI / 180.0;
 /// Ground plane size in world units.
@@ -65,8 +65,11 @@ fn main() -> Result<(), Box<dyn Error>> {
     loop {
         let frame_start = Instant::now();
 
-        if handle_input()? {
-            return Ok(());
+        match handle_input()? {
+            Action::Quit => return Ok(()),
+            Action::CycleDither => world.cycle_dither(),
+            Action::CycleGlyphs => world.cycle_glyphs(),
+            Action::None => {}
         }
 
         if screen.refresh_size()? {
@@ -202,7 +205,7 @@ impl World {
                 width as usize * SUPERSAMPLE,
                 height as usize * SUPERSAMPLE,
             ),
-            mapper: AsciiMapper::default(),
+            mapper: AsciiMapper::default().with_color_depth(metrics.color_depth),
             metrics,
             time: 0.0,
             spin,
@@ -246,29 +249,53 @@ impl World {
         self.mapper.map(&self.framebuffer, buffer);
 
         let overlay = format!(
-            " glyghreal m2 | {fps:.0} fps | {}x{} | {:.1} cpi | {} objects | q to quit ",
+            " glyghreal m3 | {fps:.0} fps | {}x{} | {:.1} cpi | dither: {} | glyphs: {} | q to quit ",
             buffer.width(),
             buffer.height(),
             self.metrics.cpi(),
-            self.scene.objects.len(),
+            self.mapper.dither().label(),
+            self.mapper.mode().label(),
         );
         buffer.draw_str(0, 0, &overlay, Rgb::WHITE, OVERLAY_BG);
     }
+
+    /// Cycles the dithering pattern.
+    fn cycle_dither(&mut self) {
+        self.mapper.set_dither(self.mapper.dither().next());
+    }
+
+    /// Cycles between ramp and coverage glyphs.
+    fn cycle_glyphs(&mut self) {
+        self.mapper.set_mode(self.mapper.mode().next());
+    }
 }
 
-/// Handles pending input. Returns true when the user asked to quit.
-fn handle_input() -> io::Result<bool> {
+/// What a key press asked for.
+#[derive(Copy, Clone, Debug, PartialEq, Eq)]
+enum Action {
+    None,
+    Quit,
+    CycleDither,
+    CycleGlyphs,
+}
+
+/// Handles pending input.
+fn handle_input() -> io::Result<Action> {
     while event::poll(Duration::ZERO)? {
         if let Event::Key(KeyEvent {
             code, modifiers, ..
         }) = event::read()?
         {
             match code {
-                KeyCode::Char('q') | KeyCode::Esc => return Ok(true),
-                KeyCode::Char('c') if modifiers.contains(KeyModifiers::CONTROL) => return Ok(true),
+                KeyCode::Char('q') | KeyCode::Esc => return Ok(Action::Quit),
+                KeyCode::Char('c') if modifiers.contains(KeyModifiers::CONTROL) => {
+                    return Ok(Action::Quit);
+                }
+                KeyCode::Char('d') => return Ok(Action::CycleDither),
+                KeyCode::Char('g') => return Ok(Action::CycleGlyphs),
                 _ => {}
             }
         }
     }
-    Ok(false)
+    Ok(Action::None)
 }
