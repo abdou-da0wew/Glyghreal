@@ -105,8 +105,8 @@ pub fn mesh_fs(
     #[spirv(descriptor_set = 0, binding = 5, storage_buffer)] lights: &[GpuLight],
     output: &mut Vec4,
 ) {
-    let normal = world_normal.normalize();
-    let view = (uniforms.eye.xyz() - world_position).normalize();
+    let normal = normalize(world_normal);
+    let view = normalize(uniforms.eye.xyz() - world_position);
     let albedo = srgb_to_linear(color);
 
     let roughness = surface.x.clamp(0.0, 1.0);
@@ -118,7 +118,7 @@ pub fn mesh_fs(
         let light = lights[index as usize];
         let kind = light.params.x;
         let (to_light, attenuation) = if kind < 0.5 {
-            (-light.position.xyz().normalize_or_zero(), 1.0)
+            (-normalize(light.position.xyz()), 1.0)
         } else {
             let delta = light.position.xyz() - world_position;
             let distance = delta.length();
@@ -130,7 +130,7 @@ pub fn mesh_fs(
         if n_dot_l <= 0.0 || attenuation <= 0.0 {
             continue;
         }
-        let half = (to_light + view).normalize_or_zero();
+        let half = normalize(to_light + view);
         let specular = normal.dot(half).max(0.0).powf(shininess) * specular_strength;
         let visibility = if kind < 0.5 {
             shadow_visibility(world_position, normal, uniforms, shadow_map)
@@ -200,6 +200,20 @@ fn shadow_visibility(
         1.0
     } else {
         0.0
+    }
+}
+
+/// Normalizes a vector without glam's finite-value guard.
+///
+/// glam's `normalize` checks `is_finite`, which compiles to a comparison
+/// against `f32::INFINITY`, and naga rejects the infinite constant. Returns
+/// zero for a zero-length vector.
+fn normalize(vector: Vec3) -> Vec3 {
+    let length_squared = vector.dot(vector);
+    if length_squared > 0.0 {
+        vector * (1.0 / length_squared.sqrt())
+    } else {
+        Vec3::ZERO
     }
 }
 
