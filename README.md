@@ -10,11 +10,9 @@ written straight to your terminal. Shaders are written in Rust.
 
 ## Status
 
-Milestone 2 of 7 is done. The engine renders a 3D world with a
-perspective-correct z-buffered rasterizer, Blinn-Phong lighting from colored
-directional and point lights, directional shadow mapping, and glTF/GLB and OBJ
-model loading. The demo draws a ground plane, animated cubes and optional glTF
-models with an orbiting light.
+Milestone 3 of 7 is done. On top of the M2 world renderer, the ASCII stage now
+does glyph coverage matching against an embedded bitmap font, ordered and
+error-diffusion dithering, and color-depth quantization for the terminal.
 
 ## Architecture
 
@@ -45,7 +43,7 @@ cell grid.
 - [x] M1: CPU rasterizer, camera, ASCII ramp and color, spinning cube
 - [x] M2: scene + OBJ/glTF loading, materials, colored multi-light
       Blinn-Phong, directional shadow map on the CPU
-- [ ] M3: ASCII quality: glyph coverage matching, edge-aware glyphs, dithering
+- [x] M3: ASCII quality: glyph coverage matching, edge-aware glyphs, dithering
       (Bayer, blue noise, error diffusion), color-depth quantization
 - [ ] M4: GPU path: wgpu render target, G-buffer, compute lighting pass, GPU
       shadow map, ASCII/dither compute, async readback; verified against the
@@ -65,6 +63,7 @@ Where each feature lands, so nothing gets rushed:
 | Colored lights, multi-light shading | M2 (done on CPU), M4 (GPU pass) |
 | Shadows | M2 (done on CPU), M4 (GPU shadow map) |
 | Materials (roughness/metallic, reflection-ready) | M2 (done) |
+| Glyph matching, dithering, color-depth quantization | M3 (done) |
 | Reflections (screen-space, not raytracing) | M6 on the GPU path |
 | Physics | M5 |
 
@@ -92,6 +91,9 @@ cargo run -p glyghreal-demo -- --model path/to/model.glb
 cargo run -p glyghreal-gpu --example smoke
 ```
 
+In the demo, `d` cycles the dither pattern and `g` switches between the ramp
+and coverage glyph modes.
+
 ## Test
 
 ```bash
@@ -118,6 +120,10 @@ cargo test -p glyghreal-core -p glyghreal-terminal -p glyghreal-render
   and supersampling instead of hardcoding an 8x16 cell.
 - glTF loading flattens node hierarchies into world transforms; textures are
   ignored for now, materials keep base color, roughness and metallic factors.
+- Glyph choice compares each cell's luminance block against downsampled font
+  coverage, so directional characters appear on edges without an explicit edge
+  detector. Dithering perturbs the target ink per cell before matching, which
+  trades spatial noise for smoother gradients.
 - Shaders are Rust (`no_std`), compiled to SPIR-V by rust-gpu; the
   `spirv-unknown-naga-wgsl` target translates that to WGSL at build time so
   wgpu consumes it natively.

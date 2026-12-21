@@ -46,3 +46,8 @@ Non-obvious things learned while building this project.
   rasterizer's coordinate transform exactly. An instrumented assertion that
   prints the NDC, pixel and stored depth pinpoints a sampling mismatch in one
   run.
+- 2026-12-21: A demo capture through `script` inside a Colab bash cell showed a
+  non-default dither mode, because the pty forwarded the cell's remaining
+  script text as keystrokes (the `d` in a binary path toggled it). Redirect
+  stdin from `/dev/null` for smoke runs that need no input, and compare the
+  overlay against the code's defaults before chasing a phantom bug.
