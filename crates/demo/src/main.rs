@@ -42,7 +42,9 @@ fn main() -> Result<(), Box<dyn Error>> {
         Ok(options) => options,
         Err(message) => {
             eprintln!("glyghreal-demo: {message}");
-            eprintln!("usage: glyghreal-demo [--frames N] [--model path.gltf|.glb] [--gpu]");
+            eprintln!(
+                "usage: glyghreal-demo [--frames N] [--model path.gltf|.glb] [--gpu] [--stats]"
+            );
             std::process::exit(2);
         }
     };
@@ -53,6 +55,15 @@ fn main() -> Result<(), Box<dyn Error>> {
         None => Vec::new(),
     };
 
+    let timings = run(&options, models)?;
+    if let Some(timings) = timings {
+        timings.report();
+    }
+    Ok(())
+}
+
+/// Runs the demo and returns per-stage timings when `--stats` is set.
+fn run(options: &Options, models: Vec<Object>) -> Result<Option<StageTimings>, Box<dyn Error>> {
     let mut screen = Screen::enter()?;
     let (mut width, mut height) = screen.size();
     let mut buffer = CellBuffer::new(width, height);
@@ -62,12 +73,13 @@ fn main() -> Result<(), Box<dyn Error>> {
     let mut fps = FpsCounter::default();
     let frame_budget = Duration::from_secs_f32(1.0 / TARGET_FPS as f32);
     let mut frames: u64 = 0;
+    let mut timings = StageTimings::default();
 
     loop {
         let frame_start = Instant::now();
 
         match handle_input()? {
-            Action::Quit => return Ok(()),
+            Action::Quit => break,
             Action::CycleDither => world.cycle_dither(),
             Action::CycleGlyphs => world.cycle_glyphs(),
             Action::None => {}
@@ -82,18 +94,57 @@ fn main() -> Result<(), Box<dyn Error>> {
 
         timer.tick();
         let fps_now = fps.tick();
+
+        let scene_start = Instant::now();
         world.draw(&mut buffer, timer.delta().as_secs_f32(), fps_now)?;
+        let scene_done = Instant::now();
+
         renderer.draw(screen.stdout(), &buffer)?;
+        let terminal_done = Instant::now();
+
+        timings.scene += scene_done - scene_start;
+        timings.terminal += terminal_done - scene_done;
+        timings.frame += terminal_done - frame_start;
+        timings.frames += 1;
 
         frames += 1;
         if options.frames.is_some_and(|max| frames >= max) {
-            return Ok(());
+            break;
         }
 
         let spent = frame_start.elapsed();
         if spent < frame_budget {
             std::thread::sleep(frame_budget - spent);
         }
+    }
+
+    drop(screen);
+    Ok(options.stats.then_some(timings))
+}
+
+/// Per-stage frame timings collected with `--stats`.
+#[derive(Debug, Default)]
+struct StageTimings {
+    /// Scene update plus GPU rendering and readback.
+    scene: Duration,
+    /// ANSI formatting and the terminal write.
+    terminal: Duration,
+    /// Whole frame including input and pacing.
+    frame: Duration,
+    frames: u64,
+}
+
+impl StageTimings {
+    /// Prints averages to stderr, after the terminal has been restored.
+    fn report(&self) {
+        let frames = self.frames.max(1) as f32;
+        eprintln!(
+            "frames: {} | scene: {:.2} ms | terminal: {:.2} ms | frame: {:.2} ms",
+            self.frames,
+            self.scene.as_secs_f32() * 1000.0 / frames,
+            self.terminal.as_secs_f32() * 1000.0 / frames,
+            self.frame.as_secs_f32() * 1000.0 / frames,
+        );
     }
 }
 
@@ -103,6 +154,7 @@ struct Options {
     frames: Option<u64>,
     model: Option<PathBuf>,
     gpu: bool,
+    stats: bool,
 }
 
 impl Options {
@@ -124,6 +176,7 @@ impl Options {
                     options.model = Some(PathBuf::from(value));
                 }
                 "--gpu" => options.gpu = true,
+                "--stats" => options.stats = true,
                 other => return Err(format!("unknown argument: {other}")),
             }
         }
