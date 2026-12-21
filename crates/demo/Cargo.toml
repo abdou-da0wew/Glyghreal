@@ -12,4 +12,5 @@ workspace = true
 glyghreal-core = { workspace = true }
 glyghreal-terminal = { workspace = true }
 glyghreal-render = { workspace = true }
+glyghreal-gpu = { workspace = true }
 crossterm = { workspace = true }

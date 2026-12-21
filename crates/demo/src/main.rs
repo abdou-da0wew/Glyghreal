@@ -12,6 +12,7 @@ use std::time::{Duration, Instant};
 
 use crossterm::event::{self, Event, KeyCode, KeyEvent, KeyModifiers};
 use glyghreal_core::frame::{FpsCounter, FrameTimer};
+use glyghreal_gpu::GpuRenderer;
 use glyghreal_render::math::{Mat4, Vec3};
 use glyghreal_render::{
     AsciiMapper, Camera, Framebuffer, GlyphMode, Light, LightKind, Material, Mesh, Object, Scene,
@@ -41,7 +42,7 @@ fn main() -> Result<(), Box<dyn Error>> {
         Ok(options) => options,
         Err(message) => {
             eprintln!("glyghreal-demo: {message}");
-            eprintln!("usage: glyghreal-demo [--frames N] [--model path.gltf|.glb]");
+            eprintln!("usage: glyghreal-demo [--frames N] [--model path.gltf|.glb] [--gpu]");
             std::process::exit(2);
         }
     };
@@ -55,7 +56,7 @@ fn main() -> Result<(), Box<dyn Error>> {
     let mut screen = Screen::enter()?;
     let (mut width, mut height) = screen.size();
     let mut buffer = CellBuffer::new(width, height);
-    let mut world = World::new(width, height, models);
+    let mut world = World::new(width, height, models, options.gpu)?;
     let mut renderer = Renderer::new();
     let mut timer = FrameTimer::new();
     let mut fps = FpsCounter::default();
@@ -81,7 +82,7 @@ fn main() -> Result<(), Box<dyn Error>> {
 
         timer.tick();
         let fps_now = fps.tick();
-        world.draw(&mut buffer, timer.delta().as_secs_f32(), fps_now);
+        world.draw(&mut buffer, timer.delta().as_secs_f32(), fps_now)?;
         renderer.draw(screen.stdout(), &buffer)?;
 
         frames += 1;
@@ -101,6 +102,7 @@ fn main() -> Result<(), Box<dyn Error>> {
 struct Options {
     frames: Option<u64>,
     model: Option<PathBuf>,
+    gpu: bool,
 }
 
 impl Options {
@@ -121,6 +123,7 @@ impl Options {
                     let value = args.next().ok_or("--model needs a path")?;
                     options.model = Some(PathBuf::from(value));
                 }
+                "--gpu" => options.gpu = true,
                 other => return Err(format!("unknown argument: {other}")),
             }
         }
@@ -135,13 +138,19 @@ struct World {
     framebuffer: Framebuffer,
     mapper: AsciiMapper,
     metrics: CellMetrics,
+    gpu: Option<GpuRenderer>,
     time: f32,
     /// Index of the cube that spins in `scene.objects`.
     spin: usize,
 }
 
 impl World {
-    fn new(width: u16, height: u16, models: Vec<Object>) -> Self {
+    fn new(
+        width: u16,
+        height: u16,
+        models: Vec<Object>,
+        use_gpu: bool,
+    ) -> Result<Self, Box<dyn std::error::Error>> {
         let metrics = CellMetrics::default();
         let camera = Camera::new(Vec3::new(4.5, 3.5, 6.0), Vec3::new(0.0, 0.8, 0.0), FOV_Y);
         let mut scene = Scene::new(camera);
@@ -196,7 +205,17 @@ impl World {
         let mut mapper = AsciiMapper::default().with_color_depth(metrics.color_depth);
         mapper.set_mode(GlyphMode::Coverage);
 
-        Self {
+        let gpu = if use_gpu {
+            Some(GpuRenderer::new(
+                (width as usize * SUPERSAMPLE) as u32,
+                (height as usize * SUPERSAMPLE) as u32,
+                SHADOW_SIZE as u32,
+            )?)
+        } else {
+            None
+        };
+
+        Ok(Self {
             scene,
             shadow: ShadowMap::new(
                 SHADOW_SIZE,
@@ -210,9 +229,10 @@ impl World {
             ),
             mapper,
             metrics,
+            gpu,
             time: 0.0,
             spin,
-        }
+        })
     }
 
     /// Rebuilds the framebuffer after a terminal resize.
@@ -231,7 +251,12 @@ impl World {
     }
 
     /// Advances the animation and paints one frame into `buffer`.
-    fn draw(&mut self, buffer: &mut CellBuffer, delta_seconds: f32, fps: f32) {
+    fn draw(
+        &mut self,
+        buffer: &mut CellBuffer,
+        delta_seconds: f32,
+        fps: f32,
+    ) -> Result<(), Box<dyn std::error::Error>> {
         self.time += delta_seconds;
         let angle = self.time * 0.9;
 
@@ -245,21 +270,30 @@ impl World {
             range: 8.0,
         };
 
-        self.shadow.render(&self.scene.objects);
         let aspect = self.aspect();
-        self.scene
-            .draw(&mut self.framebuffer, aspect, Some(&self.shadow));
+        let mode = match &mut self.gpu {
+            Some(gpu) => {
+                gpu.render(&self.scene, &self.shadow, aspect, &mut self.framebuffer)?;
+                "gpu"
+            }
+            None => {
+                self.shadow.render(&self.scene.objects);
+                self.scene
+                    .draw(&mut self.framebuffer, aspect, Some(&self.shadow));
+                "cpu"
+            }
+        };
         self.mapper.map(&self.framebuffer, buffer);
 
         let overlay = format!(
-            " glyghreal m3 | {fps:.0} fps | {}x{} | {:.1} cpi | dither: {} | glyphs: {} | q to quit ",
+            " glyghreal m4 | {mode} | {fps:.0} fps | {}x{} | dither: {} | glyphs: {} | q to quit ",
             buffer.width(),
             buffer.height(),
-            self.metrics.cpi(),
             self.mapper.dither().label(),
             self.mapper.mode().label(),
         );
         buffer.draw_str(0, 0, &overlay, Rgb::WHITE, OVERLAY_BG);
+        Ok(())
     }
 
     /// Cycles the dithering pattern.

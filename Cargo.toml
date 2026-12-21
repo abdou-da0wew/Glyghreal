@@ -24,6 +24,7 @@ glyghreal-core = { path = "crates/core" }
 glyghreal-terminal = { path = "crates/terminal" }
 glyghreal-render = { path = "crates/render" }
 glyghreal-shaders = { path = "crates/shaders" }
+glyghreal-gpu = { path = "crates/gpu" }
 
 anyhow = "1.0"
 bytemuck = { version = "1.25.2", features = ["derive"] }
