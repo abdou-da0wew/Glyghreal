@@ -93,6 +93,7 @@ impl Default for AsciiMapper {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::math::Vec3;
     use crate::raster::ScreenVertex;
 
     #[test]
@@ -119,25 +120,20 @@ mod tests {
         // 2x1 frame: one black pixel, one white pixel, mapped into one cell.
         let mut frame = Framebuffer::new(2, 1);
         frame.clear(Rgb::BLACK);
+        let corner = |x: f32, y: f32| ScreenVertex {
+            x,
+            y,
+            depth: 0.5,
+            inv_w: 1.0,
+            world_over_w: Vec3::ZERO,
+            normal_over_w: Vec3::Z,
+            albedo_over_w: Vec3::ONE,
+        };
         frame.draw_triangle(
-            ScreenVertex {
-                x: 1.0,
-                y: -1.0,
-                depth: 0.5,
-                color: Rgb::WHITE,
-            },
-            ScreenVertex {
-                x: 3.0,
-                y: -1.0,
-                depth: 0.5,
-                color: Rgb::WHITE,
-            },
-            ScreenVertex {
-                x: 1.0,
-                y: 3.0,
-                depth: 0.5,
-                color: Rgb::WHITE,
-            },
+            corner(1.0, -1.0),
+            corner(3.0, -1.0),
+            corner(1.0, 3.0),
+            |_| Rgb::WHITE,
         );
         let mut cells = CellBuffer::new(1, 1);
         AsciiMapper::default().map(&frame, &mut cells);
