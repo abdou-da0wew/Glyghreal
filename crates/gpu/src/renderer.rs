@@ -76,7 +76,10 @@ impl GpuRenderer {
                 source: wgpu::util::make_spirv(SHADERS_SPV),
             });
             match pollster::block_on(scope.pop()) {
-                Some(error) => anyhow::bail!("shader module rejected: {error}"),
+                Some(error) => anyhow::bail!(
+                    "shader module rejected: {error}\n{:#?}",
+                    module.get_compilation_info()
+                ),
                 None => module,
             }
         };
