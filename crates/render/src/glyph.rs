@@ -119,6 +119,16 @@ impl GlyphSet {
             })
             .collect()
     }
+
+    /// Number of glyphs in the set.
+    pub fn len(&self) -> usize {
+        self.glyphs.len()
+    }
+
+    /// True when the set holds no glyphs.
+    pub fn is_empty(&self) -> bool {
+        self.glyphs.is_empty()
+    }
 }
 
 impl Default for GlyphSet {

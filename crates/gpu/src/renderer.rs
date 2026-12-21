@@ -11,7 +11,7 @@ use glyghreal_render::{Light, LightKind, Scene, ShadowMap};
 use glyghreal_shaders::{
     AsciiParams, GpuCell, GpuGlyph, GpuInstance, GpuLight, GpuVertex, Uniforms,
 };
-use glyghreal_terminal::{CellBuffer, Rgb, palette};
+use glyghreal_terminal::{CellBuffer, ColorDepth, Rgb, palette};
 use wgpu::util::DeviceExt;
 
 use crate::GpuContext;
@@ -37,6 +37,22 @@ struct Draw {
     index_count: u32,
     base_vertex: i32,
     instance: u32,
+}
+
+/// Buffers that only change when the ASCII settings change.
+struct AsciiResources {
+    glyphs: wgpu::Buffer,
+    dither: wgpu::Buffer,
+    palette: wgpu::Buffer,
+    key: AsciiKey,
+}
+
+/// Identity of the ASCII settings a cached buffer set was built for.
+#[derive(Copy, Clone, Debug, PartialEq, Eq)]
+struct AsciiKey {
+    dither: DitherMode,
+    depth: ColorDepth,
+    glyphs: usize,
 }
 
 /// Offscreen targets and the readback buffer, replaced on resize.
@@ -66,6 +82,8 @@ pub struct GpuRenderer {
     mesh_pipeline: wgpu::RenderPipeline,
     shadow_pipeline: wgpu::RenderPipeline,
     ascii_pipeline: wgpu::ComputePipeline,
+    /// Cached glyph, dither and palette buffers.
+    ascii: Option<AsciiResources>,
     targets: Targets,
 }
 
@@ -246,6 +264,7 @@ impl GpuRenderer {
             mesh_pipeline,
             shadow_pipeline,
             ascii_pipeline,
+            ascii: None,
             targets,
         })
     }
@@ -562,53 +581,16 @@ impl GpuRenderer {
         let device = &self.context.device;
         let queue = &self.context.queue;
 
-        let entries = mapper.glyphs().entries();
-        let gpu_glyphs: Vec<GpuGlyph> = entries
-            .iter()
-            .map(|entry| GpuGlyph {
-                ch: entry.ch as u32,
-                ink: entry.ink,
-                coverage: entry.coverage,
-            })
-            .collect();
-        let glyph_buffer = device.create_buffer_init(&wgpu::util::BufferInitDescriptor {
-            label: Some("glyphs"),
-            contents: bytemuck::cast_slice(&gpu_glyphs),
-            usage: wgpu::BufferUsages::STORAGE,
-        });
-
-        let thresholds = mapper
-            .threshold_map()
-            .map(|map| *map.values())
-            .unwrap_or([0.0; 64]);
-        let dither_buffer = device.create_buffer_init(&wgpu::util::BufferInitDescriptor {
-            label: Some("dither"),
-            contents: bytemuck::cast_slice(&thresholds),
-            usage: wgpu::BufferUsages::STORAGE,
-        });
-
-        let palette_colors = palette(mapper.color_depth());
-        let palette: Vec<Vec4> = palette_colors
-            .iter()
-            .map(|color| {
-                Vec4::new(
-                    color.r as f32 / 255.0,
-                    color.g as f32 / 255.0,
-                    color.b as f32 / 255.0,
-                    1.0,
-                )
-            })
-            .collect();
-        let dummy_palette = [Vec4::ZERO];
-        let palette_buffer = device.create_buffer_init(&wgpu::util::BufferInitDescriptor {
-            label: Some("palette"),
-            contents: bytemuck::cast_slice(if palette.is_empty() {
-                &dummy_palette
-            } else {
-                palette.as_slice()
-            }),
-            usage: wgpu::BufferUsages::STORAGE,
-        });
+        let key = AsciiKey {
+            dither: mapper.dither(),
+            depth: mapper.color_depth(),
+            glyphs: mapper.glyphs().len(),
+        };
+        if self.ascii.as_ref().map(|resources| resources.key) != Some(key) {
+            self.ascii = Some(create_ascii_resources(device, mapper, key));
+        }
+        let resources = self.ascii.as_ref().expect("resources were just created");
+        let palette_len = palette(mapper.color_depth()).len() as u32;
 
         let params = AsciiParams {
             sizes: UVec4::new(
@@ -619,9 +601,9 @@ impl GpuRenderer {
             ),
             options: UVec4::new(
                 dither_mode_code(mapper.dither()),
-                gpu_glyphs.len() as u32,
-                u32::from(!palette.is_empty()),
-                palette.len() as u32,
+                key.glyphs as u32,
+                u32::from(palette_len > 0),
+                palette_len,
             ),
             tuning: Vec4::new(DITHER_AMPLITUDE, 0.0, 0.0, 0.0),
         };
@@ -660,7 +642,7 @@ impl GpuRenderer {
                 },
                 wgpu::BindGroupEntry {
                     binding: 2,
-                    resource: glyph_buffer.as_entire_binding(),
+                    resource: resources.glyphs.as_entire_binding(),
                 },
                 wgpu::BindGroupEntry {
                     binding: 3,
@@ -668,11 +650,11 @@ impl GpuRenderer {
                 },
                 wgpu::BindGroupEntry {
                     binding: 4,
-                    resource: dither_buffer.as_entire_binding(),
+                    resource: resources.dither.as_entire_binding(),
                 },
                 wgpu::BindGroupEntry {
                     binding: 5,
-                    resource: palette_buffer.as_entire_binding(),
+                    resource: resources.palette.as_entire_binding(),
                 },
             ],
         });
@@ -750,6 +732,68 @@ fn dither_mode_code(mode: DitherMode) -> u32 {
         DitherMode::Bayer => 1,
         DitherMode::BlueNoise => 2,
         DitherMode::None | DitherMode::FloydSteinberg => 0,
+    }
+}
+
+/// Builds the static buffers that back the ASCII compute pass.
+fn create_ascii_resources(
+    device: &wgpu::Device,
+    mapper: &AsciiMapper,
+    key: AsciiKey,
+) -> AsciiResources {
+    let gpu_glyphs: Vec<GpuGlyph> = mapper
+        .glyphs()
+        .entries()
+        .iter()
+        .map(|entry| GpuGlyph {
+            ch: entry.ch as u32,
+            ink: entry.ink,
+            coverage: entry.coverage,
+        })
+        .collect();
+    let glyphs = device.create_buffer_init(&wgpu::util::BufferInitDescriptor {
+        label: Some("glyphs"),
+        contents: bytemuck::cast_slice(&gpu_glyphs),
+        usage: wgpu::BufferUsages::STORAGE,
+    });
+
+    let thresholds = mapper
+        .threshold_map()
+        .map(|map| *map.values())
+        .unwrap_or([0.0; 64]);
+    let dither = device.create_buffer_init(&wgpu::util::BufferInitDescriptor {
+        label: Some("dither"),
+        contents: bytemuck::cast_slice(&thresholds),
+        usage: wgpu::BufferUsages::STORAGE,
+    });
+
+    let colors: Vec<Vec4> = palette(mapper.color_depth())
+        .iter()
+        .map(|color| {
+            Vec4::new(
+                color.r as f32 / 255.0,
+                color.g as f32 / 255.0,
+                color.b as f32 / 255.0,
+                1.0,
+            )
+        })
+        .collect();
+    let dummy = [Vec4::ZERO];
+    let palette = device.create_buffer_init(&wgpu::util::BufferInitDescriptor {
+        label: Some("palette"),
+        contents: bytemuck::cast_slice(if colors.is_empty() {
+            &dummy
+        } else {
+            colors.as_slice()
+        }),
+        usage: wgpu::BufferUsages::STORAGE,
+    });
+
+    AsciiResources {
+        glyphs,
+        dither,
+        palette,
+        key,
     }
 }
 
