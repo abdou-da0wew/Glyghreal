@@ -51,6 +51,23 @@ fn main() -> anyhow::Result<()> {
     let aspect = framebuffer.width() as f32 * 0.5 / framebuffer.height() as f32;
     gpu.render(&scene, &shadow, aspect, &mut framebuffer)?;
 
+    // Compare the GPU result with the CPU reference on the same scene.
+    let mut cpu = Framebuffer::new(framebuffer.width(), framebuffer.height());
+    scene.draw(&mut cpu, aspect, Some(&shadow));
+    let within = framebuffer
+        .color()
+        .iter()
+        .zip(cpu.color())
+        .filter(|(gpu, cpu)| {
+            let diff = |a: u8, b: u8| (i16::from(a) - i16::from(b)).unsigned_abs();
+            diff(gpu.r, cpu.r) <= 16 && diff(gpu.g, cpu.g) <= 16 && diff(gpu.b, cpu.b) <= 16
+        })
+        .count();
+    println!(
+        "parity: {:.1}% of pixels within 16 levels of the CPU reference",
+        100.0 * within as f32 / framebuffer.color().len() as f32
+    );
+
     let mut cells = CellBuffer::new(CELLS.0, CELLS.1);
     AsciiMapper::default().map(&framebuffer, &mut cells);
     for y in 0..CELLS.1 {
