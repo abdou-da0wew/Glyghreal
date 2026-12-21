@@ -6,6 +6,7 @@ pub mod camera;
 pub mod light;
 pub mod math;
 pub mod mesh;
+pub mod obj;
 pub mod raster;
 
 pub use ascii::{AsciiMapper, DEFAULT_RAMP};
