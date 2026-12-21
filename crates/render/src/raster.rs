@@ -113,6 +113,12 @@ impl Framebuffer {
         &self.color
     }
 
+    /// Mutable access to the color pixels, for pipelines that fill the
+    /// framebuffer from outside the rasterizer (GPU readback, for example).
+    pub fn color_mut(&mut self) -> &mut [Rgb] {
+        &mut self.color
+    }
+
     /// Row-major depth values, `f32::INFINITY` where nothing was drawn.
     pub fn depth(&self) -> &[f32] {
         &self.depth

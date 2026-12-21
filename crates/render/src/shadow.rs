@@ -18,7 +18,7 @@ const NORMAL_BIAS: f32 = 0.02;
 /// not depend on distance from the light.
 pub struct ShadowMap {
     depth: Framebuffer,
-    view_projection: Mat4,
+    light_view_projection: Mat4,
 }
 
 impl ShadowMap {
@@ -44,18 +44,25 @@ impl ShadowMap {
         );
         Self {
             depth: Framebuffer::new(size, size),
-            view_projection: projection * view,
+            light_view_projection: projection * view,
         }
+    }
+
+    /// World-to-light-clip matrix, shared with the GPU shadow pass.
+    pub fn view_projection(&self) -> Mat4 {
+        self.light_view_projection
     }
 
     /// Renders the depth of every object from the light's point of view.
     pub fn render(&mut self, objects: &[Object]) {
         self.depth.clear(Rgb::BLACK);
         for object in objects {
-            self.depth
-                .draw_mesh(&object.mesh, object.transform, self.view_projection, |_| {
-                    Rgb::BLACK
-                });
+            self.depth.draw_mesh(
+                &object.mesh,
+                object.transform,
+                self.light_view_projection,
+                |_| Rgb::BLACK,
+            );
         }
     }
 
@@ -64,7 +71,7 @@ impl ShadowMap {
         if self.depth.width() == 0 || self.depth.height() == 0 {
             return true;
         }
-        let clip = self.view_projection * (world + normal * NORMAL_BIAS).extend(1.0);
+        let clip = self.light_view_projection * (world + normal * NORMAL_BIAS).extend(1.0);
         if clip.w <= 0.0 {
             return true;
         }
