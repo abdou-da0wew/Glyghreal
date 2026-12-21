@@ -51,3 +51,15 @@ Non-obvious things learned while building this project.
   script text as keystrokes (the `d` in a binary path toggled it). Redirect
   stdin from `/dev/null` for smoke runs that need no input, and compare the
   overlay against the code's defaults before chasing a phantom bug.
+- 2026-12-21: Naga rejects infinite float constants, and `f32::INFINITY`
+  (`1.0 / 0.0`) sneaks into every shader module through `is_finite` checks. In
+  glam 0.34, `normalize` and `normalize_or_zero` call `is_finite`, so shader
+  code must use a local normalize helper; otherwise the SPIR-V module is
+  rejected at runtime with "Float literal is infinite". Inspect the final
+  SPIR-V (`--dump-post-link`) and its call graph to find the user, since the
+  error only names a naga arena index.
+- 2026-12-21: wgpu 31 API details: `TextureDescriptor` requires
+  `texture_binding_view_dimension`, `DepthStencilState` fields are `Option`s,
+  `push_error_scope` returns a guard whose `pop()` is a future, and
+  `draw_indexed` requires an actual bound index buffer (the hardware resolves
+  indices before the vertex shader), so shaders index vertex storage directly.

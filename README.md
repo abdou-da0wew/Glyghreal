@@ -10,9 +10,10 @@ written straight to your terminal. Shaders are written in Rust.
 
 ## Status
 
-Milestone 3 of 7 is done. On top of the M2 world renderer, the ASCII stage now
-does glyph coverage matching against an embedded bitmap font, ordered and
-error-diffusion dithering, and color-depth quantization for the terminal.
+Milestone 4 is in progress. The 3D pass now runs on the GPU: hardware
+rasterization, Rust shaders for colored lighting and shadows, and readback
+into the ASCII stage. The ASCII/dither stage itself is still CPU-side; moving
+it into a compute pass is the remaining part of M4.
 
 ## Architecture
 
@@ -45,9 +46,9 @@ cell grid.
       Blinn-Phong, directional shadow map on the CPU
 - [x] M3: ASCII quality: glyph coverage matching, edge-aware glyphs, dithering
       (Bayer, blue noise, error diffusion), color-depth quantization
-- [ ] M4: GPU path: wgpu render target, G-buffer, compute lighting pass, GPU
-      shadow map, ASCII/dither compute, async readback; verified against the
-      CPU reference
+- [x] M4a: GPU geometry path: hardware rasterization, Rust shaders for
+      lighting and shadows, readback; verified against the CPU reference
+- [ ] M4b: GPU ASCII/dither compute pass and async cell readback
 - [ ] M5: rapier3d physics and collider debug view
 - [ ] M6: full pipeline in Rust shaders (rust-gpu), screen-space reflections
       and rough reflections, per-terminal metrics tuning
@@ -84,11 +85,17 @@ cargo run -p glyghreal-demo
 # fixed number of frames (smoke test)
 cargo run -p glyghreal-demo -- --frames 120
 
+# run the 3D pass on the GPU instead of the software rasterizer
+cargo run -p glyghreal-demo -- --gpu
+
 # drop a glTF/GLB model into the world
 cargo run -p glyghreal-demo -- --model path/to/model.glb
 
 # GPU compute smoke test: squares numbers with the Rust shader
 cargo run -p glyghreal-gpu --example smoke
+
+# headless GPU frame rendered to ASCII, with a CPU parity check
+cargo run -p glyghreal-gpu --example frame
 ```
 
 In the demo, `d` cycles the dither pattern and `g` switches between the ramp
@@ -124,9 +131,9 @@ cargo test -p glyghreal-core -p glyghreal-terminal -p glyghreal-render
   coverage, so directional characters appear on edges without an explicit edge
   detector. Dithering perturbs the target ink per cell before matching, which
   trades spatial noise for smoother gradients.
-- Shaders are Rust (`no_std`), compiled to SPIR-V by rust-gpu; the
-  `spirv-unknown-naga-wgsl` target translates that to WGSL at build time so
-  wgpu consumes it natively.
+- Shaders are Rust (`no_std`), compiled to SPIR-V by rust-gpu and consumed
+  directly by wgpu on Vulkan. The GPU path rasterizes geometry in hardware,
+  shades it per pixel, and reads the color target back for the ASCII stage.
 - One Vulkan code path covers NVIDIA and AMD GPUs on Linux.
 
 ## License
