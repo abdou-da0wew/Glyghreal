@@ -1,4 +1,8 @@
-//! GPU device management and compute dispatch for glyghreal.
+//! GPU device management and the GPU rendering path.
+
+pub mod renderer;
+
+pub use renderer::GpuRenderer;
 
 use anyhow::{Context, Result};
 use wgpu::util::DeviceExt;

@@ -9,6 +9,8 @@ publish.workspace = true
 workspace = true
 
 [dependencies]
+glyghreal-render = { workspace = true }
+glyghreal-terminal = { workspace = true }
 glyghreal-shaders = { workspace = true }
 anyhow = { workspace = true }
 bytemuck = { workspace = true }
