@@ -10,10 +10,11 @@ written straight to your terminal. Shaders are written in Rust.
 
 ## Status
 
-Milestone 1 of 7 is done. The terminal backend, software rasterizer, camera,
-indexed meshes and the ASCII mapping stage work, and the demo renders a
-spinning cube at a 60 FPS target in a 120x40 terminal. Lighting and shadows
-come next.
+Milestone 2 of 7 is done. The engine renders a 3D world with a
+perspective-correct z-buffered rasterizer, Blinn-Phong lighting from colored
+directional and point lights, directional shadow mapping, and glTF/GLB and OBJ
+model loading. The demo draws a ground plane, animated cubes and optional glTF
+models with an orbiting light.
 
 ## Architecture
 
@@ -21,7 +22,7 @@ come next.
 |---|---|
 | `crates/core` | Frame timing and shared foundations |
 | `crates/terminal` | Cell buffers, diffed ANSI renderer, raw-mode screen, display metrics (CPI, color depth) |
-| `crates/render` | Software rasterizer, camera, meshes, lights and materials, ASCII mapping |
+| `crates/render` | Rasterizer, camera, meshes, lights and materials, shadow map, scene, glTF/OBJ loading, ASCII mapping |
 | `crates/shaders` | GPU shaders written in Rust (`no_std`, compiled by rust-gpu) |
 | `crates/gpu` | wgpu device management and compute dispatch |
 | `crates/demo` | Runnable demo application |
@@ -29,9 +30,9 @@ come next.
 A frame moves through the pipeline like this:
 
 ```text
-scene -> model/view/projection -> triangle rasterization (z-buffer)
-      -> shaded color buffer -> per-cell block average
-      -> glyph + color -> diffed ANSI -> terminal
+scene -> camera transform -> triangle rasterization (z-buffer, perspective correct)
+      -> per-pixel Blinn-Phong lighting + shadow test
+      -> per-cell block average -> glyph + color -> diffed ANSI -> terminal
 ```
 
 The GPU path (M4 onward) keeps the same final stages but moves rasterization,
@@ -42,8 +43,8 @@ cell grid.
 
 - [x] M0: workspace, terminal backend, rust-gpu toolchain smoke test
 - [x] M1: CPU rasterizer, camera, ASCII ramp and color, spinning cube
-- [ ] M2: scene + OBJ loading, materials, colored multi-light Blinn-Phong,
-      directional shadow map on the CPU
+- [x] M2: scene + OBJ/glTF loading, materials, colored multi-light
+      Blinn-Phong, directional shadow map on the CPU
 - [ ] M3: ASCII quality: glyph coverage matching, edge-aware glyphs, dithering
       (Bayer, blue noise, error diffusion), color-depth quantization
 - [ ] M4: GPU path: wgpu render target, G-buffer, compute lighting pass, GPU
@@ -56,14 +57,14 @@ cell grid.
 
 ### Feature placement
 
-Where each requested feature lands, so nothing gets rushed:
+Where each feature lands, so nothing gets rushed:
 
 | Feature | Milestone |
 |---|---|
 | Cell/char spacing, CPI, color depth (`CellMetrics`) | M1 foundation, used from M2 on, tuned in M6 |
-| Colored lights, multi-light shading | M2 (CPU), M4 (GPU pass) |
-| Shadows | M2 (CPU shadow map), M4 (GPU shadow map) |
-| Materials (roughness/metallic, reflection-ready) | M2 |
+| Colored lights, multi-light shading | M2 (done on CPU), M4 (GPU pass) |
+| Shadows | M2 (done on CPU), M4 (GPU shadow map) |
+| Materials (roughness/metallic, reflection-ready) | M2 (done) |
 | Reflections (screen-space, not raytracing) | M6 on the GPU path |
 | Physics | M5 |
 
@@ -84,6 +85,9 @@ cargo run -p glyghreal-demo
 # fixed number of frames (smoke test)
 cargo run -p glyghreal-demo -- --frames 120
 
+# drop a glTF/GLB model into the world
+cargo run -p glyghreal-demo -- --model path/to/model.glb
+
 # GPU compute smoke test: squares numbers with the Rust shader
 cargo run -p glyghreal-gpu --example smoke
 ```
@@ -98,11 +102,22 @@ cargo test -p glyghreal-core -p glyghreal-terminal -p glyghreal-render
 
 - The terminal renderer diffs cells against the previous frame and
   deduplicates color sequences, then writes one buffered blob per frame.
+- Attributes are interpolated perspective correctly (divided by w, then
+  reconstructed), so lighting and shadow lookups stay exact on large
+  triangles.
+- Lighting is Blinn-Phong in linear space, then encoded to sRGB for the
+  terminal. The shading model lives in one place and mirrors what the GPU
+  pass will do.
+- The shadow map renders depth from the sun's point of view and samples it
+  with the same NDC-to-screen mapping as the rasterizer, plus normal and
+  depth bias against acne.
 - Projection uses the DirectX NDC convention (Z in `0..1`, Y up) because the
   rasterizer keeps depth in `0..1` and flips Y only when mapping to terminal
   rows, which grow downward.
 - Cell metrics (cell size, DPI, color depth) drive camera aspect correction
   and supersampling instead of hardcoding an 8x16 cell.
+- glTF loading flattens node hierarchies into world transforms; textures are
+  ignored for now, materials keep base color, roughness and metallic factors.
 - Shaders are Rust (`no_std`), compiled to SPIR-V by rust-gpu; the
   `spirv-unknown-naga-wgsl` target translates that to WGSL at build time so
   wgpu consumes it natively.

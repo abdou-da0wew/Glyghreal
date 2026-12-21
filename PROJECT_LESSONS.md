@@ -39,3 +39,10 @@ Non-obvious things learned while building this project.
   ("Timeout waiting for output"), even though the work continues on the VM.
   Start long builds with `nohup ... > build.log 2>&1 &` and tail the log
   instead of waiting inside one cell.
+- 2026-12-21: The shadow map sampled its depth buffer with a different
+  NDC-to-screen mapping than the rasterizer wrote it with (`1 - y` instead of
+  `0.5 - y * 0.5`, and no half-offset on x), so every lookup read the wrong
+  pixel and all points looked lit. Any screen-space lookup must mirror the
+  rasterizer's coordinate transform exactly. An instrumented assertion that
+  prints the NDC, pixel and stored depth pinpoints a sampling mismatch in one
+  run.
