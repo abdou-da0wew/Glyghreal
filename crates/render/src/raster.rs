@@ -1,11 +1,18 @@
 //! Software triangle rasterizer with a depth buffer.
+//!
+//! Interpolation is perspective correct: attributes are interpolated divided
+//! by w and reconstructed with the interpolated reciprocal, so world position,
+//! normals and color stay exact on large triangles.
 
 use glyghreal_terminal::Rgb;
 
-use crate::math::{Mat4, Vec4};
+use crate::math::{Mat4, Vec3, Vec4};
 use crate::mesh::Mesh;
 
 /// A triangle vertex in screen space.
+///
+/// Attribute fields are already divided by the clip-space w; the rasterizer
+/// reconstructs them per pixel.
 #[derive(Copy, Clone, Debug)]
 pub struct ScreenVertex {
     /// Pixel-space x, `0..width`.
@@ -14,27 +21,63 @@ pub struct ScreenVertex {
     pub y: f32,
     /// Normalized device depth, `0..1`, smaller is nearer.
     pub depth: f32,
-    pub color: Rgb,
+    /// Reciprocal of the clip-space w.
+    pub inv_w: f32,
+    /// World position divided by w.
+    pub world_over_w: Vec3,
+    /// World normal divided by w.
+    pub normal_over_w: Vec3,
+    /// Albedo divided by w.
+    pub albedo_over_w: Vec3,
 }
 
 impl ScreenVertex {
-    /// Projects a clip-space position into screen space.
+    /// Projects a clip-space position into screen space and carries the
+    /// surface attributes along.
     ///
-    /// Returns `None` for vertices behind the near plane, which M1 rejects
-    /// instead of clipping.
-    pub fn from_clip(clip: Vec4, width: f32, height: f32, color: Rgb) -> Option<Self> {
+    /// Returns `None` for vertices behind the near plane, which are rejected
+    /// instead of clipped.
+    pub fn from_clip(
+        clip: Vec4,
+        world: Vec3,
+        normal: Vec3,
+        albedo: Rgb,
+        width: f32,
+        height: f32,
+    ) -> Option<Self> {
         if clip.w <= 0.0 {
             return None;
         }
-        let ndc = clip.truncate() / clip.w;
+        let inv_w = 1.0 / clip.w;
+        let ndc = clip.truncate() * inv_w;
         Some(Self {
             x: (ndc.x * 0.5 + 0.5) * width,
             // Terminal rows grow downward while NDC y grows upward.
             y: (0.5 - ndc.y * 0.5) * height,
             depth: ndc.z,
-            color,
+            inv_w,
+            world_over_w: world * inv_w,
+            normal_over_w: normal * inv_w,
+            albedo_over_w: Vec3::new(
+                albedo.r as f32 / 255.0,
+                albedo.g as f32 / 255.0,
+                albedo.b as f32 / 255.0,
+            ) * inv_w,
         })
     }
+}
+
+/// One visible pixel handed to the shading callback.
+#[derive(Copy, Clone, Debug)]
+pub struct Fragment {
+    /// World-space position.
+    pub world: Vec3,
+    /// World-space normal, not normalized.
+    pub normal: Vec3,
+    /// Interpolated surface color.
+    pub albedo: Rgb,
+    /// Depth in `0..1`.
+    pub depth: f32,
 }
 
 /// Color and depth target for the rasterizer.
@@ -81,11 +124,19 @@ impl Framebuffer {
         self.depth.fill(f32::INFINITY);
     }
 
-    /// Rasterizes one triangle with a depth test.
+    /// Rasterizes one triangle and shades every visible pixel.
     ///
-    /// Vertices may be in either winding order. Colors are interpolated
-    /// affinely; perspective-correct interpolation arrives with textures.
-    pub fn draw_triangle(&mut self, a: ScreenVertex, b: ScreenVertex, c: ScreenVertex) {
+    /// Vertices may be in either winding order. `shade` runs once per pixel
+    /// that passes the depth test.
+    pub fn draw_triangle<F>(
+        &mut self,
+        a: ScreenVertex,
+        b: ScreenVertex,
+        c: ScreenVertex,
+        mut shade: F,
+    ) where
+        F: FnMut(Fragment) -> Rgb,
+    {
         let area = edge(a.x, a.y, b.x, b.y, c.x, c.y);
         if area.abs() < f32::EPSILON {
             return;
@@ -117,29 +168,81 @@ impl Framebuffer {
                 let l2 = w2 / area;
                 let depth = l0 * a.depth + l1 * b.depth + l2 * c.depth;
                 let index = y as usize * self.width + x as usize;
-                if depth >= 0.0 && depth < self.depth[index] {
-                    self.depth[index] = depth;
-                    self.color[index] = mix3(l0, a.color, l1, b.color, l2, c.color);
+                if depth < 0.0 || depth >= self.depth[index] {
+                    continue;
                 }
+                self.depth[index] = depth;
+
+                let inv_w = l0 * a.inv_w + l1 * b.inv_w + l2 * c.inv_w;
+                let inv = if inv_w.abs() > f32::EPSILON {
+                    1.0 / inv_w
+                } else {
+                    0.0
+                };
+                let world = (a.world_over_w * l0 + b.world_over_w * l1 + c.world_over_w * l2) * inv;
+                let normal =
+                    (a.normal_over_w * l0 + b.normal_over_w * l1 + c.normal_over_w * l2) * inv;
+                let albedo =
+                    (a.albedo_over_w * l0 + b.albedo_over_w * l1 + c.albedo_over_w * l2) * inv;
+
+                self.color[index] = shade(Fragment {
+                    world,
+                    normal,
+                    albedo: Rgb::new(to_u8(albedo.x), to_u8(albedo.y), to_u8(albedo.z)),
+                    depth,
+                });
             }
         }
     }
 
     /// Transforms and draws every triangle of `mesh`.
-    pub fn draw_mesh(&mut self, mesh: &Mesh, transform: Mat4, view_projection: Mat4) {
-        let mvp = view_projection * transform;
+    pub fn draw_mesh<F>(
+        &mut self,
+        mesh: &Mesh,
+        transform: Mat4,
+        view_projection: Mat4,
+        mut shade: F,
+    ) where
+        F: FnMut(Fragment) -> Rgb,
+    {
+        let normal_matrix = transform.inverse().transpose();
         let width = self.width as f32;
         let height = self.height as f32;
+
         for triangle in mesh.triangles() {
-            let clip = triangle.map(|vertex| mvp * vertex.position.extend(1.0));
+            let world = triangle.map(|vertex| transform.transform_point3(vertex.position));
+            let normal = triangle.map(|vertex| normal_matrix.transform_vector3(vertex.normal));
+            let clip = world.map(|position| view_projection * position.extend(1.0));
+
             let (Some(a), Some(b), Some(c)) = (
-                ScreenVertex::from_clip(clip[0], width, height, triangle[0].color),
-                ScreenVertex::from_clip(clip[1], width, height, triangle[1].color),
-                ScreenVertex::from_clip(clip[2], width, height, triangle[2].color),
+                ScreenVertex::from_clip(
+                    clip[0],
+                    world[0],
+                    normal[0],
+                    triangle[0].color,
+                    width,
+                    height,
+                ),
+                ScreenVertex::from_clip(
+                    clip[1],
+                    world[1],
+                    normal[1],
+                    triangle[1].color,
+                    width,
+                    height,
+                ),
+                ScreenVertex::from_clip(
+                    clip[2],
+                    world[2],
+                    normal[2],
+                    triangle[2].color,
+                    width,
+                    height,
+                ),
             ) else {
                 continue;
             };
-            self.draw_triangle(a, b, c);
+            self.draw_triangle(a, b, c, &mut shade);
         }
     }
 }
@@ -149,45 +252,34 @@ fn edge(ax: f32, ay: f32, bx: f32, by: f32, px: f32, py: f32) -> f32 {
     (px - ax) * (by - ay) - (py - ay) * (bx - ax)
 }
 
-/// Interpolates three colors with barycentric weights.
-fn mix3(l0: f32, c0: Rgb, l1: f32, c1: Rgb, l2: f32, c2: Rgb) -> Rgb {
-    let channel = |a: u8, b: u8, c: u8| {
-        (l0 * a as f32 + l1 * b as f32 + l2 * c as f32).clamp(0.0, 255.0) as u8
-    };
-    Rgb::new(
-        channel(c0.r, c1.r, c2.r),
-        channel(c0.g, c1.g, c2.g),
-        channel(c0.b, c1.b, c2.b),
-    )
+/// Clamps a `0..=1` component into an 8-bit channel.
+fn to_u8(value: f32) -> u8 {
+    (value.clamp(0.0, 1.0) * 255.0 + 0.5) as u8
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
     use crate::camera::Camera;
-    use crate::math::Vec3;
+
+    fn vertex(x: f32, y: f32, depth: f32) -> ScreenVertex {
+        ScreenVertex {
+            x,
+            y,
+            depth,
+            inv_w: 1.0,
+            world_over_w: Vec3::new(x, y, 0.0),
+            normal_over_w: Vec3::Z,
+            albedo_over_w: Vec3::ONE,
+        }
+    }
 
     /// A triangle that covers a small framebuffer completely.
-    fn covering(depth: f32, color: Rgb) -> [ScreenVertex; 3] {
+    fn covering(depth: f32) -> [ScreenVertex; 3] {
         [
-            ScreenVertex {
-                x: -10.0,
-                y: -10.0,
-                depth,
-                color,
-            },
-            ScreenVertex {
-                x: 40.0,
-                y: -10.0,
-                depth,
-                color,
-            },
-            ScreenVertex {
-                x: -10.0,
-                y: 40.0,
-                depth,
-                color,
-            },
+            vertex(-10.0, -10.0, depth),
+            vertex(40.0, -10.0, depth),
+            vertex(-10.0, 40.0, depth),
         ]
     }
 
@@ -195,8 +287,8 @@ mod tests {
     fn covering_triangle_fills_every_pixel() {
         let mut framebuffer = Framebuffer::new(4, 4);
         framebuffer.clear(Rgb::BLACK);
-        let [a, b, c] = covering(0.5, Rgb::RED);
-        framebuffer.draw_triangle(a, b, c);
+        let [a, b, c] = covering(0.5);
+        framebuffer.draw_triangle(a, b, c, |_| Rgb::RED);
         assert!(framebuffer.color().iter().all(|color| *color == Rgb::RED));
     }
 
@@ -205,14 +297,14 @@ mod tests {
         let mut framebuffer = Framebuffer::new(4, 4);
         framebuffer.clear(Rgb::BLACK);
 
-        let [a, b, c] = covering(0.9, Rgb::BLUE);
-        framebuffer.draw_triangle(a, b, c);
-        let [a, b, c] = covering(0.1, Rgb::RED);
-        framebuffer.draw_triangle(a, b, c);
+        let [a, b, c] = covering(0.9);
+        framebuffer.draw_triangle(a, b, c, |_| Rgb::BLUE);
+        let [a, b, c] = covering(0.1);
+        framebuffer.draw_triangle(a, b, c, |_| Rgb::RED);
         assert!(framebuffer.color().iter().all(|color| *color == Rgb::RED));
 
-        let [a, b, c] = covering(0.5, Rgb::GREEN);
-        framebuffer.draw_triangle(a, b, c);
+        let [a, b, c] = covering(0.5);
+        framebuffer.draw_triangle(a, b, c, |_| Rgb::GREEN);
         assert!(
             framebuffer.color().iter().all(|color| *color == Rgb::RED),
             "a farther triangle must not overwrite a nearer one"
@@ -220,16 +312,27 @@ mod tests {
     }
 
     #[test]
+    fn shading_callback_only_runs_for_visible_pixels() {
+        let mut framebuffer = Framebuffer::new(4, 4);
+        let mut calls = 0;
+        let [a, b, c] = covering(0.5);
+        framebuffer.draw_triangle(a, b, c, |_| {
+            calls += 1;
+            Rgb::RED
+        });
+        assert_eq!(calls, 16);
+    }
+
+    #[test]
     fn offscreen_triangle_changes_nothing() {
         let mut framebuffer = Framebuffer::new(4, 4);
         framebuffer.clear(Rgb::BLACK);
-        let far = |x: f32, y: f32| ScreenVertex {
-            x,
-            y,
-            depth: 0.5,
-            color: Rgb::RED,
-        };
-        framebuffer.draw_triangle(far(10.0, 10.0), far(20.0, 10.0), far(10.0, 20.0));
+        framebuffer.draw_triangle(
+            vertex(10.0, 10.0, 0.5),
+            vertex(20.0, 10.0, 0.5),
+            vertex(10.0, 20.0, 0.5),
+            |_| Rgb::RED,
+        );
         assert!(framebuffer.color().iter().all(|color| *color == Rgb::BLACK));
     }
 
@@ -237,37 +340,68 @@ mod tests {
     fn degenerate_triangle_is_skipped() {
         let mut framebuffer = Framebuffer::new(4, 4);
         framebuffer.clear(Rgb::BLACK);
-        let point = |x: f32, y: f32| ScreenVertex {
-            x,
-            y,
-            depth: 0.5,
-            color: Rgb::RED,
-        };
-        framebuffer.draw_triangle(point(0.0, 0.0), point(2.0, 2.0), point(4.0, 4.0));
+        framebuffer.draw_triangle(
+            vertex(0.0, 0.0, 0.5),
+            vertex(2.0, 2.0, 0.5),
+            vertex(4.0, 4.0, 0.5),
+            |_| Rgb::RED,
+        );
         assert!(framebuffer.color().iter().all(|color| *color == Rgb::BLACK));
     }
 
     #[test]
     fn empty_framebuffer_is_safe() {
         let mut framebuffer = Framebuffer::new(0, 0);
-        let [a, b, c] = covering(0.5, Rgb::RED);
-        framebuffer.draw_triangle(a, b, c);
+        let [a, b, c] = covering(0.5);
+        framebuffer.draw_triangle(a, b, c, |_| Rgb::RED);
     }
 
     #[test]
     fn clip_behind_the_near_plane_is_rejected() {
         assert!(
-            ScreenVertex::from_clip(Vec4::new(0.0, 0.0, 0.5, -1.0), 80.0, 24.0, Rgb::RED).is_none()
+            ScreenVertex::from_clip(
+                Vec4::new(0.0, 0.0, 0.5, -1.0),
+                Vec3::ZERO,
+                Vec3::Z,
+                Rgb::RED,
+                80.0,
+                24.0
+            )
+            .is_none()
         );
     }
 
     #[test]
     fn center_of_ndc_is_center_of_screen() {
-        let vertex =
-            ScreenVertex::from_clip(Vec4::new(0.0, 0.0, 0.5, 1.0), 80.0, 24.0, Rgb::RED).unwrap();
+        let vertex = ScreenVertex::from_clip(
+            Vec4::new(0.0, 0.0, 0.5, 1.0),
+            Vec3::ZERO,
+            Vec3::Z,
+            Rgb::RED,
+            80.0,
+            24.0,
+        )
+        .unwrap();
         assert_eq!(vertex.x, 40.0);
         assert_eq!(vertex.y, 12.0);
         assert_eq!(vertex.depth, 0.5);
+        assert_eq!(vertex.inv_w, 1.0);
+    }
+
+    #[test]
+    fn attributes_are_pre_divided_by_w() {
+        let world = Vec3::new(2.0, 4.0, 6.0);
+        let vertex = ScreenVertex::from_clip(
+            Vec4::new(0.0, 0.0, 0.5, 2.0),
+            world,
+            Vec3::Z,
+            Rgb::WHITE,
+            80.0,
+            24.0,
+        )
+        .unwrap();
+        assert_eq!(vertex.inv_w, 0.5);
+        assert_eq!(vertex.world_over_w, world * 0.5);
     }
 
     #[test]
@@ -279,6 +413,7 @@ mod tests {
             &Mesh::cube(),
             Mat4::IDENTITY,
             camera.view_projection(80.0 / 24.0),
+            |fragment| fragment.albedo,
         );
 
         let covered = framebuffer

@@ -85,6 +85,21 @@ pub fn shade(
     material: Material,
     lights: &[Light],
 ) -> [f32; 3] {
+    shade_with_visibility(position, normal, view, material, lights, |_| 1.0)
+}
+
+/// Shades one surface point with a per-light visibility factor.
+///
+/// `visibility` returns 1 for a fully lit light, 0 for a fully shadowed one
+/// and anything between for soft transitions.
+pub fn shade_with_visibility(
+    position: Vec3,
+    normal: Vec3,
+    view: Vec3,
+    material: Material,
+    lights: &[Light],
+    mut visibility: impl FnMut(&Light) -> f32,
+) -> [f32; 3] {
     let albedo = [
         srgb_to_linear(material.albedo.r as f32 / 255.0),
         srgb_to_linear(material.albedo.g as f32 / 255.0),
@@ -122,7 +137,7 @@ pub fn shade(
             light.color.g as f32 / 255.0,
             light.color.b as f32 / 255.0,
         ];
-        let energy = light.intensity * attenuation;
+        let energy = light.intensity * attenuation * visibility(light).clamp(0.0, 1.0);
         for channel in 0..3 {
             result[channel] += (albedo[channel] * n_dot_l + specular) * color[channel] * energy;
         }
@@ -150,6 +165,12 @@ pub fn linear_to_srgb(component: f32) -> f32 {
     } else {
         1.055 * component.powf(1.0 / 2.4) - 0.055
     }
+}
+
+/// Encodes linear RGB into a terminal color.
+pub fn linear_to_rgb(color: [f32; 3]) -> Rgb {
+    let channel = |value: f32| (linear_to_srgb(value.clamp(0.0, 1.0)) * 255.0 + 0.5) as u8;
+    Rgb::new(channel(color[0]), channel(color[1]), channel(color[2]))
 }
 
 #[cfg(test)]
@@ -217,5 +238,33 @@ mod tests {
         let smooth = shade(Vec3::ZERO, Vec3::Z, Vec3::Z, black(0.1), &[light]);
         let rough = shade(Vec3::ZERO, Vec3::Z, Vec3::Z, black(1.0), &[light]);
         assert!(smooth[0] > rough[0]);
+    }
+
+    #[test]
+    fn visibility_scales_a_light() {
+        let light = Light::directional(-Vec3::Z, Rgb::WHITE, 1.0);
+        let lit = shade_with_visibility(
+            Vec3::ZERO,
+            Vec3::Z,
+            Vec3::Z,
+            white_matte(),
+            &[light],
+            |_| 1.0,
+        );
+        let shadowed = shade_with_visibility(
+            Vec3::ZERO,
+            Vec3::Z,
+            Vec3::Z,
+            white_matte(),
+            &[light],
+            |_| 0.0,
+        );
+        assert!(lit[0] > shadowed[0]);
+    }
+
+    #[test]
+    fn linear_to_rgb_ends() {
+        assert_eq!(linear_to_rgb([0.0, 0.0, 0.0]), Rgb::BLACK);
+        assert_eq!(linear_to_rgb([1.0, 1.0, 1.0]), Rgb::WHITE);
     }
 }

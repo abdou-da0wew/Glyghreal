@@ -89,15 +89,22 @@ pub fn parse_obj(text: &str) -> Result<Mesh, ObjError> {
                         reason: "a face needs at least 3 vertices",
                     });
                 }
-                let base = mesh.vertices.len() as u32;
-                for &corner in &corners {
-                    mesh.vertices.push(Vertex {
-                        position: positions[corner],
-                        color: DEFAULT_COLOR,
-                    });
-                }
-                for i in 1..corners.len() as u32 - 1 {
-                    mesh.indices.extend_from_slice(&[base, base + i, base + i + 1]);
+                for i in 1..corners.len() - 1 {
+                    let triangle = [corners[0], corners[i], corners[i + 1]];
+                    // OBJ normals are ignored for now; flat face normals keep
+                    // shading correct for polygonal models.
+                    let normal = (positions[triangle[1]] - positions[triangle[0]])
+                        .cross(positions[triangle[2]] - positions[triangle[0]])
+                        .normalize_or_zero();
+                    let base = mesh.vertices.len() as u32;
+                    for corner in triangle {
+                        mesh.vertices.push(Vertex {
+                            position: positions[corner],
+                            normal,
+                            color: DEFAULT_COLOR,
+                        });
+                    }
+                    mesh.indices.extend_from_slice(&[base, base + 1, base + 2]);
                 }
             }
             // Normals, texture coordinates, objects, groups, materials and the
@@ -172,9 +179,21 @@ v 0 1 0
 f 1 2 3 4
 ";
         let mesh = parse_obj(text).unwrap();
-        assert_eq!(mesh.vertices.len(), 4);
-        assert_eq!(mesh.indices, [0, 1, 2, 0, 2, 3]);
+        assert_eq!(mesh.vertices.len(), 6);
+        assert_eq!(mesh.indices, [0, 1, 2, 3, 4, 5]);
         assert_eq!(mesh.triangles().count(), 2);
+    }
+
+    #[test]
+    fn triangle_normal_follows_winding() {
+        let text = "\
+v 0 0 0
+v 1 0 0
+v 0 1 0
+f 1 2 3
+";
+        let mesh = parse_obj(text).unwrap();
+        assert_eq!(mesh.vertices[0].normal, crate::math::Vec3::Z);
     }
 
     #[test]
@@ -219,19 +238,13 @@ f 1 2 3 # trailing comment
     #[test]
     fn missing_vertex_is_an_error() {
         let text = "v 0 0 0\nf 1 2 3\n";
-        assert!(matches!(
-            parse_obj(text),
-            Err(ObjError::Malformed { .. })
-        ));
+        assert!(matches!(parse_obj(text), Err(ObjError::Malformed { .. })));
     }
 
     #[test]
     fn zero_index_is_an_error() {
         let text = "v 0 0 0\nf 0 0 0\n";
-        assert!(matches!(
-            parse_obj(text),
-            Err(ObjError::Malformed { .. })
-        ));
+        assert!(matches!(parse_obj(text), Err(ObjError::Malformed { .. })));
     }
 
     #[test]
