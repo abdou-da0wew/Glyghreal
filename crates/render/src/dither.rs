@@ -100,6 +100,11 @@ impl ThresholdMap {
     pub fn sample(&self, x: usize, y: usize) -> f32 {
         self.values[(y % MATRIX_SIZE) * MATRIX_SIZE + (x % MATRIX_SIZE)]
     }
+
+    /// The raw thresholds in row-major order.
+    pub fn values(&self) -> &[f32; MATRIX_SIZE * MATRIX_SIZE] {
+        &self.values
+    }
 }
 
 /// Signed distance between two coordinates on a wrapped axis.

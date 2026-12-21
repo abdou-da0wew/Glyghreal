@@ -29,6 +29,14 @@ struct Glyph {
     ink: f32,
 }
 
+/// A glyph exported for GPU matching.
+#[derive(Copy, Clone, Debug, PartialEq)]
+pub struct GlyphEntry {
+    pub ch: char,
+    pub ink: f32,
+    pub coverage: [f32; GRID_SIZE],
+}
+
 /// The embedded ASCII font, prepared for cell matching.
 #[derive(Clone, Debug)]
 pub struct GlyphSet {
@@ -98,6 +106,18 @@ impl GlyphSet {
             }
         }
         (best.ch, best.ink)
+    }
+
+    /// All glyphs sorted by ink, for uploading to the GPU.
+    pub fn entries(&self) -> Vec<GlyphEntry> {
+        self.glyphs
+            .iter()
+            .map(|glyph| GlyphEntry {
+                ch: glyph.ch,
+                ink: glyph.ink,
+                coverage: glyph.coverage,
+            })
+            .collect()
     }
 }
 

@@ -15,7 +15,7 @@ use crate::raster::Framebuffer;
 pub const DEFAULT_RAMP: &[char] = &[' ', '.', ':', '-', '=', '+', '*', '#', '%', '@'];
 
 /// Ordered-dither amplitude, about one step of a ten-level ramp.
-const DITHER_AMPLITUDE: f32 = 0.1;
+pub const DITHER_AMPLITUDE: f32 = 0.1;
 
 /// How a cell's glyph is chosen.
 #[derive(Copy, Clone, Debug, PartialEq, Eq)]
@@ -98,6 +98,25 @@ impl AsciiMapper {
     pub fn with_color_depth(mut self, depth: ColorDepth) -> Self {
         self.color_depth = depth;
         self
+    }
+
+    /// Terminal color depth used for cell colors.
+    pub fn color_depth(&self) -> ColorDepth {
+        self.color_depth
+    }
+
+    /// The glyph set used for coverage matching.
+    pub fn glyphs(&self) -> &GlyphSet {
+        &self.glyphs
+    }
+
+    /// Thresholds of the active ordered dither pattern, if any.
+    pub fn threshold_map(&self) -> Option<&ThresholdMap> {
+        match self.dither {
+            DitherMode::Bayer => Some(&self.bayer),
+            DitherMode::BlueNoise => Some(&self.blue_noise),
+            _ => None,
+        }
     }
 
     /// Maps `frame` into `cells`.

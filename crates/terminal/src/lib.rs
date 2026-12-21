@@ -11,7 +11,7 @@ pub mod screen;
 mod util;
 
 pub use buffer::{Cell, CellBuffer};
-pub use color::Rgb;
+pub use color::{Rgb, palette};
 pub use metrics::{CellMetrics, ColorDepth};
 pub use renderer::Renderer;
 pub use screen::Screen;

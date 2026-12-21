@@ -66,7 +66,6 @@ impl Rgb {
             ColorDepth::Ansi16 => nearest(self, &ANSI16),
         }
     }
-
     /// Appends the ANSI 24-bit foreground sequence: `ESC[38;2;r;g;bm`.
     pub fn push_fg(self, out: &mut Vec<u8>) {
         out.extend_from_slice(b"\x1b[38;2;");
@@ -152,6 +151,15 @@ fn ansi256_palette() -> &'static [Rgb; 256] {
         }
         palette
     })
+}
+
+/// Palette a terminal of the given depth can display; empty for truecolor.
+pub fn palette(depth: ColorDepth) -> &'static [Rgb] {
+    match depth {
+        ColorDepth::TrueColor => &[],
+        ColorDepth::Ansi256 => ansi256_palette(),
+        ColorDepth::Ansi16 => &ANSI16,
+    }
 }
 
 /// Palette entry closest to `color` in plain RGB distance.
@@ -259,6 +267,13 @@ mod tests {
     fn ansi256_keeps_gray_ramp_colors() {
         let gray = Rgb::new(128, 128, 128);
         assert_eq!(gray.quantize(ColorDepth::Ansi256), gray);
+    }
+
+    #[test]
+    fn palette_matches_depth() {
+        assert!(palette(ColorDepth::TrueColor).is_empty());
+        assert_eq!(palette(ColorDepth::Ansi256).len(), 256);
+        assert_eq!(palette(ColorDepth::Ansi16).len(), 16);
     }
 
     #[test]

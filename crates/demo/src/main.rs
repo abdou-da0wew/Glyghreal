@@ -15,8 +15,8 @@ use glyghreal_core::frame::{FpsCounter, FrameTimer};
 use glyghreal_gpu::GpuRenderer;
 use glyghreal_render::math::{Mat4, Vec3};
 use glyghreal_render::{
-    AsciiMapper, Camera, Framebuffer, GlyphMode, Light, LightKind, Material, Mesh, Object, Scene,
-    ShadowMap, load_gltf,
+    AsciiMapper, Camera, DitherMode, Framebuffer, GlyphMode, Light, LightKind, Material, Mesh,
+    Object, Scene, ShadowMap, load_gltf,
 };
 use glyghreal_terminal::{CellBuffer, CellMetrics, Renderer, Rgb, Screen};
 
@@ -273,17 +273,35 @@ impl World {
         let aspect = self.aspect();
         let mode = match &mut self.gpu {
             Some(gpu) => {
-                gpu.render(&self.scene, &self.shadow, aspect, &mut self.framebuffer)?;
+                let gpu_ascii = self.mapper.mode() == GlyphMode::Coverage
+                    && self.mapper.dither() != DitherMode::FloydSteinberg;
+                if gpu_ascii {
+                    let pixels = (
+                        (buffer.width() as usize * SUPERSAMPLE) as u32,
+                        (buffer.height() as usize * SUPERSAMPLE) as u32,
+                    );
+                    gpu.render_cells(
+                        &self.scene,
+                        &self.shadow,
+                        aspect,
+                        pixels,
+                        &self.mapper,
+                        buffer,
+                    )?;
+                } else {
+                    gpu.render(&self.scene, &self.shadow, aspect, &mut self.framebuffer)?;
+                    self.mapper.map(&self.framebuffer, buffer);
+                }
                 "gpu"
             }
             None => {
                 self.shadow.render(&self.scene.objects);
                 self.scene
                     .draw(&mut self.framebuffer, aspect, Some(&self.shadow));
+                self.mapper.map(&self.framebuffer, buffer);
                 "cpu"
             }
         };
-        self.mapper.map(&self.framebuffer, buffer);
 
         let overlay = format!(
             " glyghreal m4 | {mode} | {fps:.0} fps | {}x{} | dither: {} | glyphs: {} | q to quit ",

@@ -3,11 +3,15 @@
 
 use anyhow::{Context, Result};
 use bytemuck::Zeroable;
-use glyghreal_render::math::Vec4;
+use glyghreal_render::ascii::{AsciiMapper, DITHER_AMPLITUDE};
+use glyghreal_render::dither::DitherMode;
+use glyghreal_render::math::{UVec4, Vec4};
 use glyghreal_render::raster::Framebuffer;
 use glyghreal_render::{Light, LightKind, Scene, ShadowMap};
-use glyghreal_shaders::{GpuInstance, GpuLight, GpuVertex, Uniforms};
-use glyghreal_terminal::Rgb;
+use glyghreal_shaders::{
+    AsciiParams, GpuCell, GpuGlyph, GpuInstance, GpuLight, GpuVertex, Uniforms,
+};
+use glyghreal_terminal::{CellBuffer, Rgb, palette};
 use wgpu::util::DeviceExt;
 
 use crate::GpuContext;
@@ -23,6 +27,8 @@ const SHADOW_FORMAT: wgpu::TextureFormat = wgpu::TextureFormat::R32Float;
 const DEPTH_FORMAT: wgpu::TextureFormat = wgpu::TextureFormat::Depth32Float;
 /// Largest number of lights one frame can submit.
 pub const MAX_LIGHTS: usize = 8;
+/// Threads per axis of the ASCII compute workgroup.
+const ASCII_WORKGROUP: u32 = 8;
 
 /// One object draw call into the shared vertex and index buffers.
 #[derive(Copy, Clone, Debug)]
@@ -56,8 +62,10 @@ pub struct GpuRenderer {
     shadow_size: u32,
     bind_group_layout: wgpu::BindGroupLayout,
     shadow_bind_group_layout: wgpu::BindGroupLayout,
+    ascii_bind_group_layout: wgpu::BindGroupLayout,
     mesh_pipeline: wgpu::RenderPipeline,
     shadow_pipeline: wgpu::RenderPipeline,
+    ascii_pipeline: wgpu::ComputePipeline,
     targets: Targets,
 }
 
@@ -181,6 +189,51 @@ impl GpuRenderer {
             cache: None,
         });
 
+        let ascii_bind_group_layout =
+            device.create_bind_group_layout(&wgpu::BindGroupLayoutDescriptor {
+                label: Some("ascii layout"),
+                entries: &[
+                    wgpu::BindGroupLayoutEntry {
+                        binding: 0,
+                        visibility: wgpu::ShaderStages::COMPUTE,
+                        ty: wgpu::BindingType::Texture {
+                            sample_type: wgpu::TextureSampleType::Float { filterable: true },
+                            view_dimension: wgpu::TextureViewDimension::D2,
+                            multisampled: false,
+                        },
+                        count: None,
+                    },
+                    wgpu::BindGroupLayoutEntry {
+                        binding: 1,
+                        visibility: wgpu::ShaderStages::COMPUTE,
+                        ty: wgpu::BindingType::Buffer {
+                            ty: wgpu::BufferBindingType::Storage { read_only: false },
+                            has_dynamic_offset: false,
+                            min_binding_size: None,
+                        },
+                        count: None,
+                    },
+                    storage_entry(2, wgpu::ShaderStages::COMPUTE),
+                    storage_entry(3, wgpu::ShaderStages::COMPUTE),
+                    storage_entry(4, wgpu::ShaderStages::COMPUTE),
+                    storage_entry(5, wgpu::ShaderStages::COMPUTE),
+                ],
+            });
+        let ascii_pipeline_layout =
+            device.create_pipeline_layout(&wgpu::PipelineLayoutDescriptor {
+                label: Some("ascii layout"),
+                bind_group_layouts: &[Some(&ascii_bind_group_layout)],
+                immediate_size: 0,
+            });
+        let ascii_pipeline = device.create_compute_pipeline(&wgpu::ComputePipelineDescriptor {
+            label: Some("ascii pipeline"),
+            layout: Some(&ascii_pipeline_layout),
+            module: &module,
+            entry_point: Some("ascii_cs"),
+            compilation_options: Default::default(),
+            cache: None,
+        });
+
         let targets = create_targets(device, width, height, shadow_size);
         Ok(Self {
             context,
@@ -189,8 +242,10 @@ impl GpuRenderer {
             shadow_size,
             bind_group_layout,
             shadow_bind_group_layout,
+            ascii_bind_group_layout,
             mesh_pipeline,
             shadow_pipeline,
+            ascii_pipeline,
             targets,
         })
     }
@@ -225,12 +280,46 @@ impl GpuRenderer {
         if self.width == 0 || self.height == 0 {
             return Ok(());
         }
-
-        let (vertices, indices, instances, draws) = collect_scene(scene);
-        if vertices.is_empty() {
+        if scene.objects.is_empty() {
             framebuffer.clear(Rgb::BLACK);
             return Ok(());
         }
+
+        self.draw_scene(scene, shadow, aspect)?;
+        self.read_back_framebuffer(framebuffer)
+    }
+
+    /// Renders the scene and maps it to cells on the GPU.
+    ///
+    /// `pixels` is the size of the color target. Only coverage glyph mode is
+    /// handled here; callers fall back to [`GpuRenderer::render`] plus the CPU
+    /// mapper for the ramp or Floyd-Steinberg dithering.
+    pub fn render_cells(
+        &mut self,
+        scene: &Scene,
+        shadow: &ShadowMap,
+        aspect: f32,
+        pixels: (u32, u32),
+        mapper: &AsciiMapper,
+        cells: &mut CellBuffer,
+    ) -> Result<()> {
+        self.resize(pixels.0, pixels.1);
+        if self.width == 0 || self.height == 0 || cells.width() == 0 || cells.height() == 0 {
+            return Ok(());
+        }
+        if scene.objects.is_empty() {
+            cells.clear();
+            return Ok(());
+        }
+
+        self.draw_scene(scene, shadow, aspect)?;
+        self.map_cells(mapper, cells)
+    }
+
+    /// Encodes and submits the shadow and main passes, then queues the color
+    /// readback copy.
+    fn draw_scene(&mut self, scene: &Scene, shadow: &ShadowMap, aspect: f32) -> Result<()> {
+        let (vertices, indices, instances, draws) = collect_scene(scene);
 
         let device = &self.context.device;
         let queue = &self.context.queue;
@@ -430,7 +519,11 @@ impl GpuRenderer {
             },
         );
         queue.submit(std::iter::once(encoder.finish()));
+        Ok(())
+    }
 
+    /// Waits for the color readback and copies it into `framebuffer`.
+    fn read_back_framebuffer(&mut self, framebuffer: &mut Framebuffer) -> Result<()> {
         let slice = self.targets.readback.slice(..);
         let (sender, receiver) = std::sync::mpsc::channel();
         slice.map_async(wgpu::MapMode::Read, move |result| {
@@ -463,6 +556,179 @@ impl GpuRenderer {
         self.targets.readback.unmap();
         Ok(())
     }
+
+    /// Runs the ASCII compute pass and decodes the packed cells.
+    fn map_cells(&mut self, mapper: &AsciiMapper, cells: &mut CellBuffer) -> Result<()> {
+        let device = &self.context.device;
+        let queue = &self.context.queue;
+
+        let entries = mapper.glyphs().entries();
+        let gpu_glyphs: Vec<GpuGlyph> = entries
+            .iter()
+            .map(|entry| GpuGlyph {
+                ch: entry.ch as u32,
+                ink: entry.ink,
+                coverage: entry.coverage,
+            })
+            .collect();
+        let glyph_buffer = device.create_buffer_init(&wgpu::util::BufferInitDescriptor {
+            label: Some("glyphs"),
+            contents: bytemuck::cast_slice(&gpu_glyphs),
+            usage: wgpu::BufferUsages::STORAGE,
+        });
+
+        let thresholds = mapper
+            .threshold_map()
+            .map(|map| *map.values())
+            .unwrap_or([0.0; 64]);
+        let dither_buffer = device.create_buffer_init(&wgpu::util::BufferInitDescriptor {
+            label: Some("dither"),
+            contents: bytemuck::cast_slice(&thresholds),
+            usage: wgpu::BufferUsages::STORAGE,
+        });
+
+        let palette_colors = palette(mapper.color_depth());
+        let palette: Vec<Vec4> = palette_colors
+            .iter()
+            .map(|color| {
+                Vec4::new(
+                    color.r as f32 / 255.0,
+                    color.g as f32 / 255.0,
+                    color.b as f32 / 255.0,
+                    1.0,
+                )
+            })
+            .collect();
+        let dummy_palette = [Vec4::ZERO];
+        let palette_buffer = device.create_buffer_init(&wgpu::util::BufferInitDescriptor {
+            label: Some("palette"),
+            contents: bytemuck::cast_slice(if palette.is_empty() {
+                &dummy_palette
+            } else {
+                palette.as_slice()
+            }),
+            usage: wgpu::BufferUsages::STORAGE,
+        });
+
+        let params = AsciiParams {
+            sizes: UVec4::new(
+                cells.width() as u32,
+                cells.height() as u32,
+                self.width,
+                self.height,
+            ),
+            options: UVec4::new(
+                dither_mode_code(mapper.dither()),
+                gpu_glyphs.len() as u32,
+                u32::from(!palette.is_empty()),
+                palette.len() as u32,
+            ),
+            tuning: Vec4::new(DITHER_AMPLITUDE, 0.0, 0.0, 0.0),
+        };
+        let params_buffer = device.create_buffer_init(&wgpu::util::BufferInitDescriptor {
+            label: Some("ascii params"),
+            contents: bytemuck::bytes_of(&params),
+            usage: wgpu::BufferUsages::STORAGE,
+        });
+
+        let cell_count = cells.width() as usize * cells.height() as usize;
+        let byte_len = (cell_count * std::mem::size_of::<GpuCell>()) as u64;
+        let cell_buffer = device.create_buffer(&wgpu::BufferDescriptor {
+            label: Some("cells"),
+            size: byte_len,
+            usage: wgpu::BufferUsages::STORAGE | wgpu::BufferUsages::COPY_SRC,
+            mapped_at_creation: false,
+        });
+        let cells_readback = device.create_buffer(&wgpu::BufferDescriptor {
+            label: Some("cells readback"),
+            size: byte_len,
+            usage: wgpu::BufferUsages::MAP_READ | wgpu::BufferUsages::COPY_DST,
+            mapped_at_creation: false,
+        });
+
+        let bind_group = device.create_bind_group(&wgpu::BindGroupDescriptor {
+            label: Some("ascii"),
+            layout: &self.ascii_bind_group_layout,
+            entries: &[
+                wgpu::BindGroupEntry {
+                    binding: 0,
+                    resource: wgpu::BindingResource::TextureView(&self.targets.color_view),
+                },
+                wgpu::BindGroupEntry {
+                    binding: 1,
+                    resource: cell_buffer.as_entire_binding(),
+                },
+                wgpu::BindGroupEntry {
+                    binding: 2,
+                    resource: glyph_buffer.as_entire_binding(),
+                },
+                wgpu::BindGroupEntry {
+                    binding: 3,
+                    resource: params_buffer.as_entire_binding(),
+                },
+                wgpu::BindGroupEntry {
+                    binding: 4,
+                    resource: dither_buffer.as_entire_binding(),
+                },
+                wgpu::BindGroupEntry {
+                    binding: 5,
+                    resource: palette_buffer.as_entire_binding(),
+                },
+            ],
+        });
+
+        let mut encoder = device.create_command_encoder(&wgpu::CommandEncoderDescriptor {
+            label: Some("ascii pass"),
+        });
+        {
+            let mut pass = encoder.begin_compute_pass(&wgpu::ComputePassDescriptor {
+                label: Some("ascii"),
+                timestamp_writes: None,
+            });
+            pass.set_pipeline(&self.ascii_pipeline);
+            pass.set_bind_group(0, &bind_group, &[]);
+            pass.dispatch_workgroups(
+                (cells.width() as u32).div_ceil(ASCII_WORKGROUP),
+                (cells.height() as u32).div_ceil(ASCII_WORKGROUP),
+                1,
+            );
+        }
+        encoder.copy_buffer_to_buffer(&cell_buffer, 0, &cells_readback, 0, byte_len);
+        queue.submit(std::iter::once(encoder.finish()));
+
+        let slice = cells_readback.slice(..);
+        let (sender, receiver) = std::sync::mpsc::channel();
+        slice.map_async(wgpu::MapMode::Read, move |result| {
+            let _ = sender.send(result);
+        });
+        self.context
+            .device
+            .poll(wgpu::PollType::wait_indefinitely())
+            .context("GPU poll failed")?;
+        receiver
+            .recv()
+            .context("map callback was dropped")?
+            .context("cell buffer map failed")?;
+
+        let mapped = slice
+            .get_mapped_range()
+            .map_err(|error| anyhow::anyhow!("cell map range failed: {error:?}"))?;
+        let width = cells.width() as usize;
+        for (index, chunk) in mapped.as_chunks::<8>().0.iter().enumerate() {
+            let glyph = u32::from_le_bytes([chunk[0], chunk[1], chunk[2], chunk[3]]);
+            let color = u32::from_le_bytes([chunk[4], chunk[5], chunk[6], chunk[7]]);
+            cells.put(
+                (index % width) as u16,
+                (index / width) as u16,
+                char::from_u32(glyph).unwrap_or('?'),
+                Rgb::new((color >> 16) as u8, (color >> 8) as u8, color as u8),
+                Rgb::BLACK,
+            );
+        }
+        drop(mapped);
+        cells_readback.unmap();
+        Ok(())
+    }
 }
 
 fn storage_entry(binding: u32, visibility: wgpu::ShaderStages) -> wgpu::BindGroupLayoutEntry {
@@ -475,6 +741,15 @@ fn storage_entry(binding: u32, visibility: wgpu::ShaderStages) -> wgpu::BindGrou
             min_binding_size: None,
         },
         count: None,
+    }
+}
+
+/// Numeric dither mode understood by the ASCII shader.
+fn dither_mode_code(mode: DitherMode) -> u32 {
+    match mode {
+        DitherMode::Bayer => 1,
+        DitherMode::BlueNoise => 2,
+        DitherMode::None | DitherMode::FloydSteinberg => 0,
     }
 }
 

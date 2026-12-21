@@ -6,7 +6,7 @@
 use glyghreal_gpu::GpuRenderer;
 use glyghreal_render::math::{Mat4, Vec3};
 use glyghreal_render::{
-    AsciiMapper, Camera, Framebuffer, Light, Material, Mesh, Object, Scene, ShadowMap,
+    AsciiMapper, Camera, Framebuffer, GlyphMode, Light, Material, Mesh, Object, Scene, ShadowMap,
 };
 use glyghreal_terminal::{CellBuffer, Rgb};
 
@@ -66,6 +66,32 @@ fn main() -> anyhow::Result<()> {
     println!(
         "parity: {:.1}% of pixels within 16 levels of the CPU reference",
         100.0 * within as f32 / framebuffer.color().len() as f32
+    );
+
+    // ASCII parity: the GPU compute pass against the CPU mapper on identical
+    // pixels. Only coverage mode exists on the GPU.
+    let mut coverage = AsciiMapper::default();
+    coverage.set_mode(GlyphMode::Coverage);
+    let mut gpu_cells = CellBuffer::new(CELLS.0, CELLS.1);
+    gpu.render_cells(
+        &scene,
+        &shadow,
+        aspect,
+        (framebuffer.width() as u32, framebuffer.height() as u32),
+        &coverage,
+        &mut gpu_cells,
+    )?;
+    let mut cpu_cells = CellBuffer::new(CELLS.0, CELLS.1);
+    coverage.map(&framebuffer, &mut cpu_cells);
+    let matching = gpu_cells
+        .cells()
+        .iter()
+        .zip(cpu_cells.cells())
+        .filter(|(gpu_cell, cpu_cell)| gpu_cell.ch == cpu_cell.ch)
+        .count();
+    println!(
+        "cell parity: {:.1}% of cells share the CPU glyph",
+        100.0 * matching as f32 / gpu_cells.cells().len() as f32
     );
 
     let mut cells = CellBuffer::new(CELLS.0, CELLS.1);
