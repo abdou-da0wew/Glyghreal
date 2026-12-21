@@ -1,0 +1,44 @@
+[workspace]
+resolver = "3"
+members = [
+    "crates/core",
+    "crates/terminal",
+    "crates/render",
+    "crates/shaders",
+    "crates/gpu",
+    "crates/demo",
+]
+
+[workspace.package]
+version = "0.1.0"
+edition = "2024"
+license = "MIT"
+publish = false
+
+[workspace.lints.rust]
+# rust-gpu shaders gate code on `cfg(target_arch = "spirv")`.
+unexpected_cfgs = { level = "allow", check-cfg = ['cfg(target_arch, values("spirv"))'] }
+
+[workspace.dependencies]
+glyghreal-core = { path = "crates/core" }
+glyghreal-terminal = { path = "crates/terminal" }
+glyghreal-render = { path = "crates/render" }
+glyghreal-shaders = { path = "crates/shaders" }
+
+anyhow = "1.0"
+bytemuck = { version = "1.25.2", features = ["derive"] }
+cargo-gpu-install = "0.11.0"
+crossterm = "0.29.0"
+glam = { version = "0.34.3", default-features = false, features = ["bytemuck"] }
+pollster = "1.0.3"
+spirv-std = "0.11.0"
+wgpu = { version = "31.0.1", default-features = false, features = [
+    "std",
+    "vulkan",
+    "vulkan-portability",
+    "wgsl",
+] }
+
+[profile.release]
+lto = "thin"
+codegen-units = 1
