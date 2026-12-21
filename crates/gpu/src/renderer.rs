@@ -12,8 +12,8 @@ use wgpu::util::DeviceExt;
 
 use crate::GpuContext;
 
-/// The WGSL module produced from the Rust shader crate at build time.
-const SHADERS_WGSL: &str = include_str!(env!("SHADER_WGSL_PATH"));
+/// The SPIR-V module produced from the Rust shader crate at build time.
+const SHADERS_SPV: &[u8] = include_bytes!(env!("SHADER_SPV_PATH"));
 
 /// Color target format of the main pass.
 const COLOR_FORMAT: wgpu::TextureFormat = wgpu::TextureFormat::Rgba8Unorm;
@@ -71,7 +71,7 @@ impl GpuRenderer {
 
         let module = device.create_shader_module(wgpu::ShaderModuleDescriptor {
             label: Some("glyghreal shaders"),
-            source: wgpu::ShaderSource::Wgsl(SHADERS_WGSL.into()),
+            source: wgpu::util::make_spirv(SHADERS_SPV),
         });
 
         let bind_group_layout = device.create_bind_group_layout(&wgpu::BindGroupLayoutDescriptor {

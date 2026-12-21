@@ -1,5 +1,4 @@
-//! Builds the Rust shader crate with rust-gpu and exposes the artifact path.
-//!
+//! Builds the Rust shader crate with rust-gpu and exposes the artifact path.//!
 //! `cargo-gpu-install` resolves the rust-gpu version from the shader crate's
 //! `spirv-std` dependency and keeps the pinned nightly toolchain isolated in
 //! `~/.cache/rust-gpu`, so the rest of the workspace stays on stable Rust.
@@ -17,9 +16,10 @@ fn main() -> anyhow::Result<()> {
         .copied()
         .collect::<PathBuf>();
 
-    // wgpu consumes WGSL, so rust-gpu emits SPIR-V and naga translates it to
-    // WGSL at build time.
-    let target = "spirv-unknown-naga-wgsl";
+    // wgpu consumes SPIR-V natively on Vulkan. This target keeps rust-gpu
+    // from running the WGSL conversion (and its strict naga validation) at
+    // build time.
+    let target = "spirv-unknown-vulkan1.1";
     let install = Install::from_shader_crate(crate_path.clone())
         .within_build_script()
         .run()?;
@@ -32,6 +32,6 @@ fn main() -> anyhow::Result<()> {
     let compile_result = builder.build()?;
     let artifact = compile_result.module.unwrap_single();
 
-    println!("cargo::rustc-env=SHADER_WGSL_PATH={}", artifact.display());
+    println!("cargo::rustc-env=SHADER_SPV_PATH={}", artifact.display());
     Ok(())
 }

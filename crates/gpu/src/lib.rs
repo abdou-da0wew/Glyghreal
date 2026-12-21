@@ -7,8 +7,8 @@ pub use renderer::GpuRenderer;
 use anyhow::{Context, Result};
 use wgpu::util::DeviceExt;
 
-/// The WGSL module produced from the Rust shader crate at build time.
-const SMOKE_WGSL: &str = include_str!(env!("SHADER_WGSL_PATH"));
+/// The SPIR-V module produced from the Rust shader crate at build time.
+const SMOKE_SPV: &[u8] = include_bytes!(env!("SHADER_SPV_PATH"));
 
 /// Workgroup size declared by the `square` shader.
 const SQUARE_WORKGROUP_SIZE: u32 = 64;
@@ -80,7 +80,7 @@ impl GpuContext {
             .device
             .create_shader_module(wgpu::ShaderModuleDescriptor {
                 label: Some("smoke shader"),
-                source: wgpu::ShaderSource::Wgsl(SMOKE_WGSL.into()),
+                source: wgpu::util::make_spirv(SMOKE_SPV),
             });
         let pipeline = self
             .device
