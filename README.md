@@ -40,7 +40,7 @@ cell grid.
 
 ## Roadmap
 
-- [ ] M0: workspace, terminal backend, rust-gpu toolchain smoke test
+- [x] M0: workspace, terminal backend, rust-gpu toolchain smoke test
 - [x] M1: CPU rasterizer, camera, ASCII ramp and color, spinning cube
 - [ ] M2: scene + OBJ loading, materials, colored multi-light Blinn-Phong,
       directional shadow map on the CPU
