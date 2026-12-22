@@ -63,7 +63,7 @@ impl AsciiMapper {
     pub fn new(ramp: &[char]) -> Self {
         Self {
             ramp: ramp.to_vec(),
-            glyphs: GlyphSet::ascii(),
+            glyphs: GlyphSet::builtin(),
             mode: GlyphMode::Ramp,
             dither: DitherMode::None,
             color_depth: ColorDepth::TrueColor,

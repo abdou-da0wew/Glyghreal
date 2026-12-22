@@ -20,6 +20,35 @@ const INK_WEIGHT: f32 = 2.0;
 /// Only glyphs whose ink is within this distance of the target are tried.
 const INK_WINDOW: f32 = 0.25;
 
+/// Glyphs considered by coverage matching.
+///
+/// Printable ASCII comes from the embedded font. The density blocks are
+/// added because no ASCII glyph covers more than about half a cell, which
+/// leaves bright, smooth areas matching random dense letters.
+const CANDIDATES: &[char] = &[
+    ' ', '.', ':', '-', '=', '+', '*', '#', '%', '@', '|', '/', '\\', '_', '~', '░', '▒', '▓', '█',
+];
+
+/// Bitmaps for the density blocks.
+const BLOCK_BITMAPS: [(char, [u8; 8]); 4] = [
+    ('░', [0x11, 0x11, 0x44, 0x44, 0x11, 0x11, 0x44, 0x44]),
+    ('▒', [0x55, 0xAA, 0x55, 0xAA, 0x55, 0xAA, 0x55, 0xAA]),
+    ('▓', [0xEE, 0xEE, 0xBB, 0xBB, 0xEE, 0xEE, 0xBB, 0xBB]),
+    ('█', [0xFF; 8]),
+];
+
+/// 8x8 bitmap for a candidate glyph.
+fn bitmap(ch: char) -> Option<[u8; 8]> {
+    let code = ch as usize;
+    if (' ' as usize..='~' as usize).contains(&code) {
+        return Some(font::BASIC[code - ' ' as usize]);
+    }
+    BLOCK_BITMAPS
+        .iter()
+        .find(|(block, _)| *block == ch)
+        .map(|(_, bitmap)| *bitmap)
+}
+
 /// One candidate glyph with its downsampled coverage.
 #[derive(Copy, Clone, Debug)]
 struct Glyph {
@@ -45,13 +74,12 @@ pub struct GlyphSet {
 }
 
 impl GlyphSet {
-    /// Builds the set from the embedded 8x8 font.
-    pub fn ascii() -> Self {
-        let mut glyphs: Vec<Glyph> = font::BASIC
+    /// Builds the set from the embedded font and the density blocks.
+    pub fn builtin() -> Self {
+        let mut glyphs: Vec<Glyph> = CANDIDATES
             .iter()
-            .enumerate()
-            .map(|(index, bitmap)| {
-                let ch = char::from(b' ' + index as u8);
+            .filter_map(|&ch| {
+                let bitmap = bitmap(ch)?;
                 let mut coverage = [0.0f32; GRID_SIZE];
                 for y in 0..GRID_HEIGHT {
                     for x in 0..GRID_WIDTH {
@@ -67,7 +95,7 @@ impl GlyphSet {
                     }
                 }
                 let ink = coverage.iter().sum::<f32>() / GRID_SIZE as f32;
-                Glyph { ch, coverage, ink }
+                Some(Glyph { ch, coverage, ink })
             })
             .collect();
         glyphs.sort_by(|a, b| a.ink.total_cmp(&b.ink));
@@ -133,7 +161,7 @@ impl GlyphSet {
 
 impl Default for GlyphSet {
     fn default() -> Self {
-        Self::ascii()
+        Self::builtin()
     }
 }
 
@@ -143,13 +171,13 @@ mod tests {
 
     #[test]
     fn empty_cell_picks_space() {
-        let set = GlyphSet::ascii();
+        let set = GlyphSet::builtin();
         assert_eq!(set.best_match(&[0.0; GRID_SIZE], 0.0).0, ' ');
     }
 
     #[test]
     fn full_cell_picks_a_dense_glyph() {
-        let set = GlyphSet::ascii();
+        let set = GlyphSet::builtin();
         let (glyph, ink) = set.best_match(&[1.0; GRID_SIZE], 1.0);
         assert_ne!(glyph, ' ');
         assert!(
@@ -160,7 +188,7 @@ mod tests {
 
     #[test]
     fn every_glyph_matches_its_own_coverage() {
-        let set = GlyphSet::ascii();
+        let set = GlyphSet::builtin();
         for glyph in &set.glyphs {
             let (matched, _) = set.best_match(&glyph.coverage, glyph.ink);
             let matched = set
@@ -174,5 +202,15 @@ mod tests {
                 glyph.ch, matched.ch
             );
         }
+    }
+
+    #[test]
+    fn density_blocks_reach_full_coverage() {
+        let set = GlyphSet::builtin();
+        assert!(
+            set.glyphs
+                .iter()
+                .any(|glyph| glyph.ch == '█' && (glyph.ink - 1.0).abs() < 1e-6)
+        );
     }
 }
