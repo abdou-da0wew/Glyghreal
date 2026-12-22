@@ -17,8 +17,6 @@ pub const GRID_SIZE: usize = GRID_WIDTH * GRID_HEIGHT;
 
 /// Weight of the ink-amount term in the match error.
 const INK_WEIGHT: f32 = 2.0;
-/// Only glyphs whose ink is within this distance of the target are tried.
-const INK_WINDOW: f32 = 0.25;
 
 /// Glyphs considered by coverage matching.
 ///
@@ -105,24 +103,11 @@ impl GlyphSet {
     /// Best matching glyph for a cell, plus the glyph's ink coverage.
     ///
     /// `target_ink` is the dithered luminance the cell should average out to;
-    /// only glyphs near that ink level are considered, which keeps the search
-    /// small and stops a bright glyph from landing on a dark cell.
+    /// the ink term in the error keeps a bright glyph off a dark cell.
     pub fn best_match(&self, cell: &[f32; GRID_SIZE], target_ink: f32) -> (char, f32) {
-        let low = self
-            .glyphs
-            .partition_point(|glyph| glyph.ink < target_ink - INK_WINDOW);
-        let high = self
-            .glyphs
-            .partition_point(|glyph| glyph.ink <= target_ink + INK_WINDOW);
-        let candidates = if high > low {
-            &self.glyphs[low..high]
-        } else {
-            &self.glyphs[..]
-        };
-
         let mut best = self.glyphs[0];
         let mut best_error = f32::INFINITY;
-        for glyph in candidates {
+        for glyph in &self.glyphs {
             let mut error = INK_WEIGHT * (glyph.ink - target_ink).powi(2);
             for (sample, glyph_sample) in cell.iter().zip(glyph.coverage) {
                 let difference = sample - glyph_sample;

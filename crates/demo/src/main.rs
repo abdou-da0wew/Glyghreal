@@ -252,7 +252,7 @@ impl World {
         scene.add_object(Object::new(
             Mesh::plane(GROUND_SIZE),
             Material {
-                albedo: Rgb::new(49, 50, 68),
+                albedo: Rgb::new(96, 100, 128),
                 roughness: 0.95,
                 metallic: 0.0,
             },
