@@ -11,7 +11,7 @@ use std::path::PathBuf;
 use std::time::{Duration, Instant};
 
 use crossterm::event::{self, Event, KeyCode, KeyEvent, KeyModifiers};
-use glyghreal_core::frame::{FpsCounter, FrameTimer};
+use glyghreal_core::frame::FpsCounter;
 use glyghreal_gpu::GpuRenderer;
 use glyghreal_render::math::{Mat4, Vec3};
 use glyghreal_render::{
@@ -22,6 +22,9 @@ use glyghreal_terminal::{CellBuffer, CellMetrics, Renderer, Rgb, Screen};
 
 /// Target frame rate for the main loop.
 const TARGET_FPS: u32 = 60;
+/// Simulation step per frame. Fixed so `--frames N` shows the same state on
+/// every machine and on both render paths.
+const FIXED_TIMESTEP: f32 = 1.0 / 60.0;
 /// Render pixels per cell axis; 4 means each cell averages a 4x4 block.
 const SUPERSAMPLE: usize = 4;
 /// Vertical field of view in radians.
@@ -69,7 +72,6 @@ fn run(options: &Options, models: Vec<Object>) -> Result<Option<StageTimings>, B
     let mut buffer = CellBuffer::new(width, height);
     let mut world = World::new(width, height, models, options.gpu)?;
     let mut renderer = Renderer::new();
-    let mut timer = FrameTimer::new();
     let mut fps = FpsCounter::default();
     let frame_budget = Duration::from_secs_f32(1.0 / TARGET_FPS as f32);
     let mut frames: u64 = 0;
@@ -92,11 +94,10 @@ fn run(options: &Options, models: Vec<Object>) -> Result<Option<StageTimings>, B
             renderer.invalidate();
         }
 
-        timer.tick();
         let fps_now = fps.tick();
 
         let scene_start = Instant::now();
-        world.draw(&mut buffer, timer.delta().as_secs_f32(), fps_now)?;
+        world.draw(&mut buffer, FIXED_TIMESTEP, fps_now)?;
         let scene_done = Instant::now();
 
         renderer.draw(screen.stdout(), &buffer)?;
