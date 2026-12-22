@@ -48,9 +48,32 @@ impl ScreenVertex {
         if clip.w <= 0.0 {
             return None;
         }
+        Some(Self::project(
+            clip,
+            world,
+            normal,
+            Vec3::new(
+                albedo.r as f32 / 255.0,
+                albedo.g as f32 / 255.0,
+                albedo.b as f32 / 255.0,
+            ),
+            width,
+            height,
+        ))
+    }
+
+    /// Projects a vertex already known to be in front of the near plane.
+    fn project(
+        clip: Vec4,
+        world: Vec3,
+        normal: Vec3,
+        albedo: Vec3,
+        width: f32,
+        height: f32,
+    ) -> Self {
         let inv_w = 1.0 / clip.w;
         let ndc = clip.truncate() * inv_w;
-        Some(Self {
+        Self {
             x: (ndc.x * 0.5 + 0.5) * width,
             // Terminal rows grow downward while NDC y grows upward.
             y: (0.5 - ndc.y * 0.5) * height,
@@ -58,12 +81,8 @@ impl ScreenVertex {
             inv_w,
             world_over_w: world * inv_w,
             normal_over_w: normal * inv_w,
-            albedo_over_w: Vec3::new(
-                albedo.r as f32 / 255.0,
-                albedo.g as f32 / 255.0,
-                albedo.b as f32 / 255.0,
-            ) * inv_w,
-        })
+            albedo_over_w: albedo * inv_w,
+        }
     }
 }
 
@@ -202,6 +221,9 @@ impl Framebuffer {
     }
 
     /// Transforms and draws every triangle of `mesh`.
+    ///
+    /// Triangles crossing the near plane are clipped, so a large mesh that
+    /// extends behind the camera still draws its visible part.
     pub fn draw_mesh<F>(
         &mut self,
         mesh: &Mesh,
@@ -220,37 +242,101 @@ impl Framebuffer {
             let normal = triangle.map(|vertex| normal_matrix.transform_vector3(vertex.normal));
             let clip = world.map(|position| view_projection * position.extend(1.0));
 
-            let (Some(a), Some(b), Some(c)) = (
-                ScreenVertex::from_clip(
-                    clip[0],
-                    world[0],
-                    normal[0],
-                    triangle[0].color,
-                    width,
-                    height,
-                ),
-                ScreenVertex::from_clip(
-                    clip[1],
-                    world[1],
-                    normal[1],
-                    triangle[1].color,
-                    width,
-                    height,
-                ),
-                ScreenVertex::from_clip(
-                    clip[2],
-                    world[2],
-                    normal[2],
-                    triangle[2].color,
-                    width,
-                    height,
-                ),
-            ) else {
-                continue;
-            };
-            self.draw_triangle(a, b, c, &mut shade);
+            let (polygon, len) = clip_near([
+                ClipVertex {
+                    clip: clip[0],
+                    world: world[0],
+                    normal: normal[0],
+                    albedo: color_of(triangle[0]),
+                },
+                ClipVertex {
+                    clip: clip[1],
+                    world: world[1],
+                    normal: normal[1],
+                    albedo: color_of(triangle[1]),
+                },
+                ClipVertex {
+                    clip: clip[2],
+                    world: world[2],
+                    normal: normal[2],
+                    albedo: color_of(triangle[2]),
+                },
+            ]);
+            for index in 1..len.saturating_sub(1) {
+                let corners = [polygon[0], polygon[index], polygon[index + 1]];
+                let screen = corners.map(|vertex| {
+                    ScreenVertex::project(
+                        vertex.clip,
+                        vertex.world,
+                        vertex.normal,
+                        vertex.albedo,
+                        width,
+                        height,
+                    )
+                });
+                self.draw_triangle(screen[0], screen[1], screen[2], &mut shade);
+            }
         }
     }
+}
+
+/// Vertex color as normalized RGB.
+fn color_of(vertex: crate::mesh::Vertex) -> Vec3 {
+    Vec3::new(
+        vertex.color.r as f32 / 255.0,
+        vertex.color.g as f32 / 255.0,
+        vertex.color.b as f32 / 255.0,
+    )
+}
+
+/// A vertex in clip space with its surface attributes, before projection.
+#[derive(Copy, Clone, Debug)]
+struct ClipVertex {
+    clip: Vec4,
+    world: Vec3,
+    normal: Vec3,
+    albedo: Vec3,
+}
+
+impl ClipVertex {
+    /// Linear blend between two vertices.
+    fn lerp(a: Self, b: Self, t: f32) -> Self {
+        Self {
+            clip: a.clip.lerp(b.clip, t),
+            world: a.world.lerp(b.world, t),
+            normal: a.normal.lerp(b.normal, t),
+            albedo: a.albedo.lerp(b.albedo, t),
+        }
+    }
+}
+
+/// Clips a triangle against the near plane `w >= NEAR`.
+///
+/// Returns the resulting convex polygon (a triangle becomes at most a quad)
+/// and its vertex count, ready to be fanned into triangles.
+fn clip_near(triangle: [ClipVertex; 3]) -> ([ClipVertex; 4], usize) {
+    /// Vertices with w below this are behind the near plane.
+    const NEAR: f32 = 1e-4;
+
+    let mut polygon = [triangle[0]; 4];
+    let mut len = 0;
+    for index in 0..3 {
+        let current = triangle[index];
+        let next = triangle[(index + 1) % 3];
+        let current_inside = current.clip.w >= NEAR;
+        let next_inside = next.clip.w >= NEAR;
+
+        if current_inside {
+            polygon[len] = current;
+            len += 1;
+        }
+        if current_inside != next_inside {
+            let t = (NEAR - current.clip.w) / (next.clip.w - current.clip.w);
+            polygon[len] = ClipVertex::lerp(current, next, t);
+            len += 1;
+        }
+    }
+    (polygon, len)
 }
 
 /// Signed twice-the-area of the triangle `a, b, p`.
@@ -429,5 +515,43 @@ mod tests {
             .count();
         assert!(covered > 50, "cube covered only {covered} pixels");
         assert!(framebuffer.depth().iter().any(|depth| depth.is_finite()));
+    }
+
+    fn clip_vertex(w: f32) -> ClipVertex {
+        ClipVertex {
+            clip: Vec4::new(0.0, 0.0, 0.5, w),
+            world: Vec3::ZERO,
+            normal: Vec3::Z,
+            albedo: Vec3::ONE,
+        }
+    }
+
+    #[test]
+    fn near_clipping_cuts_at_the_plane() {
+        assert_eq!(clip_near([clip_vertex(1.0); 3]).1, 3);
+        assert_eq!(
+            clip_near([clip_vertex(1.0), clip_vertex(1.0), clip_vertex(-1.0)]).1,
+            4
+        );
+        assert_eq!(clip_near([clip_vertex(-1.0); 3]).1, 0);
+    }
+
+    #[test]
+    fn plane_extending_behind_the_camera_still_draws() {
+        let mut framebuffer = Framebuffer::new(32, 32);
+        framebuffer.clear(Rgb::BLACK);
+        let camera = Camera::new(Vec3::new(0.0, 3.0, 8.0), Vec3::ZERO, 60f32.to_radians());
+        framebuffer.draw_mesh(
+            &Mesh::plane(20.0),
+            Mat4::IDENTITY,
+            camera.view_projection(1.0),
+            |_| Rgb::RED,
+        );
+        let covered = framebuffer
+            .color()
+            .iter()
+            .filter(|color| **color == Rgb::RED)
+            .count();
+        assert!(covered > 100, "plane covered only {covered} pixels");
     }
 }
