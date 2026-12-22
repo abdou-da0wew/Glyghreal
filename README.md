@@ -99,6 +99,9 @@ cargo run -p glyghreal-demo -- --gpu --stats
 # drop a glTF/GLB model into the world
 cargo run -p glyghreal-demo -- --model path/to/model.glb
 
+# pin the dither pattern and glyph mode (handy for captures)
+cargo run -p glyghreal-demo -- --dither bayer --glyphs coverage
+
 # GPU compute smoke test: squares numbers with the Rust shader
 cargo run -p glyghreal-gpu --example smoke
 
@@ -107,7 +110,8 @@ cargo run -p glyghreal-gpu --example frame
 ```
 
 In the demo, `d` cycles the dither pattern and `g` switches between the ramp
-and coverage glyph modes.
+and coverage glyph modes. `--dither` accepts `none`, `bayer`, `blue-noise` or
+`floyd-steinberg`; `--glyphs` accepts `ramp` or `coverage`.
 
 ## Test
 
@@ -122,6 +126,9 @@ cargo test -p glyghreal-core -p glyghreal-terminal -p glyghreal-render
 - Attributes are interpolated perspective correctly (divided by w, then
   reconstructed), so lighting and shadow lookups stay exact on large
   triangles.
+- Triangles are clipped against the near plane before rasterization, so a
+  large mesh that extends behind the camera still draws its visible part
+  instead of disappearing.
 - Lighting is Blinn-Phong in linear space, then encoded to sRGB for the
   terminal. The shading model lives in one place and mirrors what the GPU
   pass will do.

@@ -50,7 +50,17 @@ Non-obvious things learned while building this project.
   non-default dither mode, because the pty forwarded the cell's remaining
   script text as keystrokes (the `d` in a binary path toggled it). Redirect
   stdin from `/dev/null` for smoke runs that need no input, and compare the
-  overlay against the code's defaults before chasing a phantom bug.
+  overlay against the code's defaults before chasing a phantom bug. Pin
+  settings with CLI flags when captures must be reproducible.
+- 2026-12-21: The CPU rasterizer dropped any triangle with a vertex behind the
+  camera, so a ground plane with one corner behind the viewer vanished while
+  the GPU drew it fully. Clip in clip space against `w > epsilon` and fan the
+  resulting polygon. Detection: render the same deterministic frame on both
+  paths; a large region present on one and missing on the other points at
+  clipping, not shading.
+- 2026-12-21: Wall-clock animation made frame captures incomparable between
+  runs. A fixed timestep per frame makes `--frames N` deterministic across
+  machines and render paths.
 - 2026-12-21: Naga rejects infinite float constants, and `f32::INFINITY`
   (`1.0 / 0.0`) sneaks into every shader module through `is_finite` checks. In
   glam 0.34, `normalize` and `normalize_or_zero` call `is_finite`, so shader
