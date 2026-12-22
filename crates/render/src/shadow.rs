@@ -7,9 +7,12 @@ use crate::raster::Framebuffer;
 use crate::scene::Object;
 
 /// Constant depth bias against shadow acne.
-const DEPTH_BIAS: f32 = 0.002;
+///
+/// The shadow depth range spans tens of world units, so the bias must cover
+/// roughly one shadow texel of depth error, not a fixed epsilon.
+const DEPTH_BIAS: f32 = 0.006;
 /// World-space offset along the normal before the depth lookup.
-const NORMAL_BIAS: f32 = 0.02;
+const NORMAL_BIAS: f32 = 0.05;
 
 /// Depth buffer rendered from a directional light.
 ///

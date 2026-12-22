@@ -15,9 +15,9 @@ use spirv_std::spirv;
 pub type SampledImage2d = spirv_std::Image!(2D, type=f32, sampled);
 
 /// World-space offset along the normal before a shadow lookup.
-const NORMAL_BIAS: f32 = 0.02;
+const NORMAL_BIAS: f32 = 0.05;
 /// Depth bias against shadow acne.
-const DEPTH_BIAS: f32 = 0.002;
+const DEPTH_BIAS: f32 = 0.006;
 /// Ambient fill so unlit faces stay readable.
 const AMBIENT: f32 = 0.05;
 
