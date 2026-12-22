@@ -46,7 +46,7 @@ fn main() -> Result<(), Box<dyn Error>> {
         Err(message) => {
             eprintln!("glyghreal-demo: {message}");
             eprintln!(
-                "usage: glyghreal-demo [--frames N] [--model path.gltf|.glb] [--gpu] [--stats]"
+                "usage: glyghreal-demo [--frames N] [--model path.gltf|.glb] [--gpu] [--stats] [--dither MODE] [--glyphs MODE]"
             );
             std::process::exit(2);
         }
@@ -71,6 +71,12 @@ fn run(options: &Options, models: Vec<Object>) -> Result<Option<StageTimings>, B
     let (mut width, mut height) = screen.size();
     let mut buffer = CellBuffer::new(width, height);
     let mut world = World::new(width, height, models, options.gpu)?;
+    if let Some(dither) = options.dither {
+        world.mapper.set_dither(dither);
+    }
+    if let Some(glyphs) = options.glyphs {
+        world.mapper.set_mode(glyphs);
+    }
     let mut renderer = Renderer::new();
     let mut fps = FpsCounter::default();
     let frame_budget = Duration::from_secs_f32(1.0 / TARGET_FPS as f32);
@@ -156,6 +162,8 @@ struct Options {
     model: Option<PathBuf>,
     gpu: bool,
     stats: bool,
+    dither: Option<DitherMode>,
+    glyphs: Option<GlyphMode>,
 }
 
 impl Options {
@@ -178,6 +186,24 @@ impl Options {
                 }
                 "--gpu" => options.gpu = true,
                 "--stats" => options.stats = true,
+                "--dither" => {
+                    let value = args.next().ok_or("--dither needs a value")?;
+                    options.dither = Some(match value.as_str() {
+                        "none" => DitherMode::None,
+                        "bayer" => DitherMode::Bayer,
+                        "blue-noise" => DitherMode::BlueNoise,
+                        "floyd-steinberg" => DitherMode::FloydSteinberg,
+                        other => return Err(format!("unknown dither mode: {other}")),
+                    });
+                }
+                "--glyphs" => {
+                    let value = args.next().ok_or("--glyphs needs a value")?;
+                    options.glyphs = Some(match value.as_str() {
+                        "ramp" => GlyphMode::Ramp,
+                        "coverage" => GlyphMode::Coverage,
+                        other => return Err(format!("unknown glyph mode: {other}")),
+                    });
+                }
                 other => return Err(format!("unknown argument: {other}")),
             }
         }
